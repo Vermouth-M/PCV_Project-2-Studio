@@ -1,0 +1,19 @@
+{
+  "image_width": 640,
+  "image_height": 480,
+  "focal_px_rectified": 455.505,
+  "baseline_cm": 11.8964,
+  "principal_point_px": [
+    561.31,
+    233.6
+  ],
+  "rms_left_px": 0.2476,
+  "rms_right_px": 0.2278,
+  "rms_stereo_px": 1.7729,
+  "square_size_cm": 2.5,
+  "translation_vector_cm": [
+    -11.2102,
+    -0.5436,
+    3.9448
+  ]
+}
