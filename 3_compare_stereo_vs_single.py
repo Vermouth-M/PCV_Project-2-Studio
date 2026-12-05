@@ -14,7 +14,14 @@ import numpy as np
 from core.calibration_io import load_stereo_calibration
 from core.camera_stream import FPSMeter, StereoVideoStream, parse_source
 from core.detector import ClassicalSceneDetector, HSV_OBJECT_PRESETS
-from core.hud_renderer import draw_entity_measurement, draw_label_box, draw_pair_distance, draw_top_bar
+from core.hud_renderer import (
+    draw_entity_measurement,
+    draw_entity_tracking_status,
+    draw_label_box,
+    draw_pair_distance,
+    draw_top_bar,
+)
+from core.measurement_policy import apply_held_object_references
 from core.monocular_depth import MonocularDepthEstimator
 from core.stereo_depth import StereoDepthEngine
 
@@ -106,6 +113,14 @@ def main() -> None:
     )
     parser.add_argument("--gt-dist-cm", type=float, default=None, help="Jarak meteran asli objek (opsional)")
     parser.add_argument("--gt-height-cm", type=float, default=None, help="Tinggi meteran asli objek (opsional)")
+    parser.add_argument(
+        "--person-roi", nargs=4, type=int, metavar=("X", "Y", "W", "H"),
+        help="Kunci ROI mahasiswa dari frame awal (koordinat frame kiri rectified)",
+    )
+    parser.add_argument(
+        "--object-roi", nargs=4, type=int, metavar=("X", "Y", "W", "H"),
+        help="Kunci ROI objek dari frame awal (koordinat frame kiri rectified)",
+    )
     parser.add_argument("--color", choices=list(HSV_OBJECT_PRESETS.keys()), default="hijau", help="Preset warna objek")
     parser.add_argument("--matcher", choices=["sgbm", "bm"], default="sgbm", help="Algoritma disparitas stereo")
     parser.add_argument("--headless", action="store_true", help="Jalankan evaluasi otomatis tanpa jendela GUI")
@@ -162,6 +177,12 @@ def main() -> None:
     stereo_fps = FPSMeter()
     mono_fps = FPSMeter()
     records: List[Dict[str, Any]] = []
+    measurement_coverage = {
+        "stereo_person": 0, "stereo_object": 0,
+        "mono_person": 0, "mono_object": 0,
+    }
+    person_head_depth_samples: List[float] = []
+    held_object_depth_samples: List[float] = []
     args.out_dir.mkdir(parents=True, exist_ok=True)
     snapshot_path = args.out_dir / "3_stereo_vs_single_frame.png"
     # Pada mode live, perekaman data analisis hanya aktif saat pengguna menekan [C] setelah kotak ROI siap.
@@ -186,16 +207,39 @@ def main() -> None:
             disp_px = stereo_engine.compute_disparity(rect_l, rect_r)
             gray_l = cv2.cvtColor(rect_l, cv2.COLOR_BGR2GRAY)
             gray_r = cv2.cvtColor(rect_r, cv2.COLOR_BGR2GRAY)
+            if frame_idx == 0:
+                if args.person_roi is not None:
+                    roi = tuple(args.person_roi)
+                    stereo_detector.set_manual_person_roi(rect_l, roi)
+                if args.object_roi is not None:
+                    roi = tuple(args.object_roi)
+                    stereo_detector.set_manual_object_roi(rect_l, roi)
             st_person_ent, st_obj_ent, _ = stereo_detector.detect(rect_l)
             st_person = (
                 stereo_engine.measure_entity(st_person_ent, disp_px, gray_l, gray_r)
                 if st_person_ent is not None
+                and not stereo_detector.person_roi_tracker.partial_target
+                and (not stereo_detector.person_roi_tracker.manual_mode or stereo_detector.person_roi_tracker.active)
                 else None
             )
             st_obj = (
                 stereo_engine.measure_entity(st_obj_ent, disp_px, gray_l, gray_r)
                 if st_obj_ent is not None
                 else None
+            )
+            st_person, st_obj = apply_held_object_references(
+                st_person,
+                st_obj,
+                person_head_depth_samples,
+                held_object_depth_samples,
+                track_person_depth=(
+                    st_person is not None
+                    and stereo_detector.person_roi_tracker.active
+                    and not stereo_detector.person_roi_tracker.partial_target
+                ),
+                manual_object=stereo_detector.obj_roi_tracker.manual_mode,
+                focal_px=calib.focal_px,
+                baseline_cm=calib.baseline_cm,
             )
             st_pair_dist = (
                 stereo_engine.euclidean_distance_cm(st_person, st_obj)
@@ -207,9 +251,18 @@ def main() -> None:
 
             t_mo0 = time.perf_counter()
             undist_l = mono_engine.undistort(raw_l)
+            if frame_idx == 0:
+                if args.person_roi is not None:
+                    mono_detector.set_manual_person_roi(undist_l, tuple(args.person_roi))
+                if args.object_roi is not None:
+                    mono_detector.set_manual_object_roi(undist_l, tuple(args.object_roi))
             mo_person_ent, mo_obj_ent, _ = mono_detector.detect(undist_l)
             mo_person = mono_engine.measure_person(mo_person_ent) if mo_person_ent is not None else None
             mo_obj = mono_engine.measure_object(mo_obj_ent) if mo_obj_ent is not None else None
+            measurement_coverage["stereo_person"] += st_person is not None
+            measurement_coverage["stereo_object"] += st_obj is not None
+            measurement_coverage["mono_person"] += mo_person is not None
+            measurement_coverage["mono_object"] += mo_obj is not None
             mo_pair_dist = (
                 mono_engine.euclidean_distance_cm(mo_person, mo_obj)
                 if (mo_person is not None and mo_obj is not None)
@@ -222,8 +275,17 @@ def main() -> None:
             vis_st = rect_l.copy()
             if st_person is not None:
                 draw_entity_measurement(vis_st, st_person, (255, 175, 45), is_stereo=True)
+            elif st_person_ent is not None:
+                status = "SEBAGIAN DI LUAR FRAME" if stereo_detector.person_roi_tracker.partial_target else "DISPARITAS TIDAK VALID"
+                draw_entity_tracking_status(vis_st, st_person_ent, (255, 175, 45), status)
             if st_obj is not None:
                 draw_entity_measurement(vis_st, st_obj, (75, 240, 95), is_stereo=True)
+            elif st_obj_ent is not None:
+                draw_entity_tracking_status(vis_st, st_obj_ent, (75, 240, 95))
+            if st_person_ent is None and stereo_detector.person_roi_tracker.manual_mode:
+                draw_label_box(vis_st, ["MAHASISWA | TRACKING HILANG"], (12, 54), (0, 165, 255), font_scale=0.42)
+            if st_obj_ent is None and stereo_detector.obj_roi_tracker.manual_mode:
+                draw_label_box(vis_st, ["OBJEK | TRACKING HILANG"], (12, 76), (0, 165, 255), font_scale=0.42)
             draw_pair_distance(vis_st, st_person, st_obj, st_pair_dist)
             rec_tag = f"REC({len(records)})" if recording_analysis else "STANDBY [C]:Rekam"
             draw_top_bar(vis_st, "STEREO KAMERA", st_fps_val, st_ms_val, f"B={calib.baseline_cm:.1f}cm | {rec_tag}")
@@ -326,6 +388,8 @@ def main() -> None:
             elif key == ord("r"):
                 stereo_detector.reset_manual_rois()
                 mono_detector.reset_manual_rois()
+                person_head_depth_samples.clear()
+                held_object_depth_samples.clear()
             elif key == ord("s"):
                 cv2.imwrite(str(snapshot_path), board)
                 print(f"[SNAPSHOT] Disimpan ke {snapshot_path}")
@@ -333,6 +397,11 @@ def main() -> None:
         stream.release()
         if not args.headless:
             cv2.destroyAllWindows()
+
+    print(f"[CAKUPAN PENGUKURAN] Frame={frame_idx} | " + " | ".join(
+        f"{label}: {count}/{frame_idx}"
+        for label, count in measurement_coverage.items()
+    ))
 
     if records:
         csv_path = args.out_dir / "comparison_metrics.csv"

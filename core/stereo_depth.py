@@ -131,10 +131,11 @@ class StereoDepthEngine:
         return disp_small
 
     def colorize_disparity(self, disp_px: np.ndarray) -> np.ndarray:
-        clipped = np.clip(disp_px, 0.0, float(self.num_disparities))
+        signed_disp = disp_px * (self.disparity_sign or 1)
+        clipped = np.clip(signed_disp, 0.0, float(self.num_disparities))
         norm = (clipped / float(self.num_disparities) * 255.0).astype(np.uint8)
         colored = cv2.applyColorMap(norm, cv2.COLORMAP_TURBO)
-        colored[disp_px <= 0.5] = (18, 18, 22)
+        colored[signed_disp <= 0.5] = (18, 18, 22)
         return colored
 
     def _epipolar_template_disparity(
@@ -228,9 +229,13 @@ class StereoDepthEngine:
             if tpl_disp is not None:
                 agreement_tolerance = max(3.5, 0.15 * d_sgbm)
                 if abs(d_sgbm - tpl_disp) > agreement_tolerance:
-                    # Do not trust either matcher when they disagree on the target ROI.
-                    return None
-                d_final = 0.65 * d_sgbm + 0.35 * tpl_disp
+                    # Repeated texture can fool the template matcher. Keep the
+                    # SGBM median when its own disparity distribution is coherent.
+                    if spread_ratio > 0.65:
+                        return None
+                    d_final = d_sgbm
+                else:
+                    d_final = 0.65 * d_sgbm + 0.35 * tpl_disp
             else:
                 # A broad disparity distribution usually means the ROI includes
                 # background or several unrelated surfaces.
@@ -254,8 +259,13 @@ class StereoDepthEngine:
         u_c, v_c = entity.centroid_px
         x_cm = ((u_c - cx0) * z_cm) / f_px
         y_cm = ((v_c - cy0) * z_cm) / f_px
-        width_cm = (float(w) * z_cm) / f_px
-        height_cm = (float(h) * z_cm) / f_px
+        width_px, height_px = (float(w), float(h))
+        if entity.label == "OBJEK" and entity.rotated_size_px[0] > 0 and entity.rotated_size_px[1] > 0:
+            # The manual dimensions describe the object's short/long physical axes;
+            # an axis-aligned box inflates them when the held object is tilted.
+            width_px, height_px = entity.rotated_size_px
+        width_cm = (width_px * z_cm) / f_px
+        height_cm = (height_px * z_cm) / f_px
 
         return Measurement3D(
             label=entity.label,

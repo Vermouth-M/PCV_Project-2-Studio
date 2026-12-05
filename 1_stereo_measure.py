@@ -12,10 +12,13 @@ from core.camera_stream import FPSMeter, StereoVideoStream, parse_source
 from core.detector import ClassicalSceneDetector, HSV_OBJECT_PRESETS
 from core.hud_renderer import (
     draw_entity_measurement,
+    draw_entity_tracking_status,
+    draw_label_box,
     draw_pair_distance,
     draw_ruler_segment,
     draw_top_bar,
 )
+from core.measurement_policy import apply_held_object_references
 from core.stereo_depth import StereoDepthEngine
 
 
@@ -128,8 +131,11 @@ def main() -> None:
     }
     pair_distance_samples: List[float] = []
     person_pixel_boxes: List[Tuple[int, int, int, int]] = []
+    person_head_depth_samples: List[float] = []
     held_object_depth_samples: List[float] = []
     person_height_reference: dict | None = None
+    # Cache the last valid measurements for the on-screen status panel.
+    last_valid_measurements: dict[str, tuple[dict, int]] = {}
     pick_hsv_next_click = False
     manual_measure_active = False
     latest_rect_left: np.ndarray | None = None
@@ -210,8 +216,20 @@ def main() -> None:
                 else None
             )
 
-            if obj_meas is not None and detector.obj_roi_tracker.manual_mode:
-                held_object_depth_samples.append(float(obj_meas.distance_z_cm))
+            person_meas, obj_meas = apply_held_object_references(
+                person_meas,
+                obj_meas,
+                person_head_depth_samples,
+                held_object_depth_samples,
+                track_person_depth=(
+                    person_meas is not None
+                    and detector.person_roi_tracker.active
+                    and not detector.person_roi_tracker.partial_target
+                ),
+                manual_object=detector.obj_roi_tracker.manual_mode,
+                focal_px=calib.focal_px,
+                baseline_cm=calib.baseline_cm,
+            )
             if (
                 person_ent is not None
                 and detector.person_roi_tracker.active
@@ -219,26 +237,20 @@ def main() -> None:
             ):
                 person_pixel_boxes.append(person_ent.bbox)
 
-            # The full-body ROI often contains floor/ground disparities that do
-            # not describe the person's depth. Since this project records the
-            # object held at the torso, use its stable stereo depth as a proxy
-            # for the person's measurement plane once enough valid frames exist.
-            if person_meas is not None and len(held_object_depth_samples) >= 3:
-                z_ref = float(np.median(held_object_depth_samples))
-                scale = z_ref / max(person_meas.distance_z_cm, 1e-6)
-                person_meas.distance_z_cm = z_ref
-                person_meas.width_cm *= scale
-                person_meas.height_cm *= scale
-                person_meas.disparity_px = (calib.focal_px * calib.baseline_cm) / z_ref
-                x_cm, y_cm, _ = person_meas.xyz_cm
-                person_meas.xyz_cm = (x_cm * scale, y_cm * scale, z_ref)
-
             pair_dist_cm = None
             if person_meas is not None and obj_meas is not None:
                 pair_dist_cm = engine.euclidean_distance_cm(person_meas, obj_meas)
 
             for label, meas in (("MAHASISWA", person_meas), ("OBJEK", obj_meas)):
                 if meas is not None:
+                    last_valid_measurements[label] = (
+                        {
+                            "distance_z_cm": float(meas.distance_z_cm),
+                            "width_cm": float(meas.width_cm),
+                            "height_cm": float(meas.height_cm),
+                        },
+                        frame_count,
+                    )
                     for field in measurements[label]:
                         measurements[label][field].append(float(getattr(meas, field)))
             if pair_dist_cm is not None:
@@ -270,7 +282,31 @@ def main() -> None:
                 )
             if obj_meas is not None:
                 draw_entity_measurement(vis_left, obj_meas, (75, 240, 95), is_stereo=True)
+            elif obj_ent is not None:
+                draw_entity_tracking_status(vis_left, obj_ent, (75, 240, 95))
             draw_pair_distance(vis_left, person_meas, obj_meas, pair_dist_cm)
+
+            # Keep the latest valid values visible through brief tracking/disparity dropouts.
+            latest_lines = ["HASIL TERAKHIR | tetap tampil"]
+            person_last = last_valid_measurements.get("MAHASISWA")
+            object_last = last_valid_measurements.get("OBJEK")
+            if person_last is not None:
+                values, sample_frame = person_last
+                age = max(0, frame_count - sample_frame)
+                latest_lines.append(
+                    f"MHS H {values['height_cm']:.1f} cm | Z {values['distance_z_cm']:.1f} cm | {age} frame lalu"
+                )
+            else:
+                latest_lines.append("MHS: belum ada hasil valid")
+            if object_last is not None:
+                values, sample_frame = object_last
+                age = max(0, frame_count - sample_frame)
+                latest_lines.append(
+                    f"OBJEK W {values['width_cm']:.1f} x H {values['height_cm']:.1f} cm | Z {values['distance_z_cm']:.1f} cm | {age} frame lalu"
+                )
+            else:
+                latest_lines.append("OBJEK: belum ada hasil valid")
+            draw_label_box(vis_left, latest_lines, (8, 44), (40, 205, 255), font_scale=0.38)
 
             if manual_measure_active:
                 prompt = "UKUR MANUAL: klik titik pertama pada panel kiri"
@@ -358,6 +394,7 @@ def main() -> None:
                 detector.reset_manual_rois()
                 ruler_pts.clear()
                 manual_measure_active = False
+                last_valid_measurements.clear()
                 print("[RESET] Pelacak ROI manual dan mistar 3D direset.")
             elif key == ord("g"):
                 new_m = engine.toggle_matcher()
@@ -377,10 +414,12 @@ def main() -> None:
         object_depth_cv_pct = float(np.std(object_depth_arr) / max(abs(object_depth_median), 1e-6) * 100.0)
         if object_depth_cv_pct <= 10.0:
             person_height_reference = {
-                "method": "median kedalaman stabil objek pegangan (ROI manual)",
+                "method": "median kedalaman objek pegangan, dibatasi median kedalaman kepala bila objek terukur lebih jauh",
                 "reference_depth_z_cm": round(object_depth_median, 2),
                 "reference_depth_cv_pct": round(object_depth_cv_pct, 2),
                 "frames": len(held_object_depth_samples),
+                "head_depth_reference_z_cm": round(float(np.median(person_head_depth_samples)), 2)
+                if person_head_depth_samples else None,
             }
             measurements["MAHASISWA"]["distance_z_cm"] = [object_depth_median] * len(person_pixel_boxes)
             measurements["MAHASISWA"]["width_cm"] = [
@@ -444,6 +483,11 @@ def main() -> None:
         "object_to_person_3d_distance_cm": stats(pair_distance_samples),
         "manual_3d_measurements": manual_records,
         "person_height_reference": person_height_reference,
+        "object_dimensions_method": (
+            "sisi pendek/panjang minAreaRect pada mask warna; kedalaman objek dibatasi ke median kedalaman kepala jika objek terukur lebih jauh"
+            if detector.obj_roi_tracker.manual_mode and detector.obj_roi_tracker.color_model is not None
+            else "bbox piksel dan disparity objek"
+        ),
         "ground_truth_evaluation": evaluation,
     }
     args.summary_out.parent.mkdir(parents=True, exist_ok=True)
@@ -470,6 +514,8 @@ def main() -> None:
             f"Z median {person_height_reference['reference_depth_z_cm']:.2f} cm "
             f"(CV {person_height_reference['reference_depth_cv_pct']:.1f}%)."
         )
+    if detector.obj_roi_tracker.manual_mode and detector.obj_roi_tracker.color_model is not None:
+        print("Ukuran objek memakai sisi pendek/panjang kontur warna; disparity objek yang lebih jauh dibatasi oleh kedalaman kepala.")
     for idx, record in enumerate(manual_records, start=1):
         print(f"  #{idx}: {record['length_cm']:.2f} cm")
     if any(evaluation.values()):
