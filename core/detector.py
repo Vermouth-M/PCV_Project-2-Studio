@@ -197,6 +197,12 @@ class VisualROITracker:
         mask = cv2.inRange(hsv, lo, hi)
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
+        # Include the bright pale/white rim directly bordering the colored face
+        # without merging into background or skin.
+        near_core = cv2.dilate(mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11)), iterations=1)
+        pale_rim = cv2.inRange(hsv, (0, 0, 175), (179, 55, 255))
+        mask = cv2.bitwise_or(mask, cv2.bitwise_and(pale_rim, near_core))
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         center_x, center_y = x + 0.5 * w, y + 0.5 * h
         candidates = []
@@ -262,11 +268,13 @@ class VisualROITracker:
 
         x, y, w, h = candidate
         px, py, pw, ph = self.bbox
-        self.partial_target = x < 0 or y < 0 or x + w > W or y + h > H
+        cx0, cy0 = max(0.0, x), max(0.0, y)
+        cx1, cy1 = min(float(W), x + w), min(float(H), y + h)
+        clipped_area = max(0.0, cx1 - cx0) * max(0.0, cy1 - cy0)
+        orig_area = max(w * h, 1.0)
+        self.partial_target = (clipped_area / orig_area) < 0.85
         if self.allow_partial:
-            x0, y0 = max(0.0, x), max(0.0, y)
-            x1, y1 = min(float(W), x + w), min(float(H), y + h)
-            candidate = (x0, y0, x1 - x0, y1 - y0)
+            candidate = (cx0, cy0, max(1.0, cx1 - cx0), max(1.0, cy1 - cy0))
             x, y, w, h = candidate
         elif x < -2 or y < -2 or x + w > W + 2 or y + h > H + 2:
             self._mark_lost()
@@ -332,6 +340,7 @@ class ClassicalSceneDetector:
         self.obj_roi_tracker = VisualROITracker()
         self.person_roi_tracker = VisualROITracker()
         self._auto_bboxes: Dict[str, Tuple[float, float, float, float]] = {}
+        self._auto_miss_counts: Dict[str, int] = {}
 
         self._kern_open = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
         self._kern_close = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
@@ -375,6 +384,7 @@ class ClassicalSceneDetector:
         self.obj_roi_tracker.clear()
         self.person_roi_tracker.clear()
         self._auto_bboxes.clear()
+        self._auto_miss_counts.clear()
 
     def _choose_contour(self, contours: list, label: str, scores: list, shape_hw: Tuple[int, int]):
         if not contours:
@@ -397,10 +407,15 @@ class ClassicalSceneDetector:
                 cost = distance / max(frame_diag, 1.0) + 0.20 * abs(float(np.log(area_ratio)))
                 associated.append((cost, -float(score), contour))
         if associated:
+            self._auto_miss_counts[label] = 0
             return min(associated, key=lambda item: (item[0], item[1]))[2]
-        # Tidak ada kandidat yang cocok: mulai identitas baru, jangan campur
-        # kotak target lama dengan objek lain yang baru masuk ke frame.
+        # Tahan identitas beberapa frame sebelum pindah agar dropout sesaat tidak lompat ke orang lain.
+        misses = self._auto_miss_counts.get(label, 0) + 1
+        self._auto_miss_counts[label] = misses
+        if misses < 5:
+            return None
         self._auto_bboxes.pop(label, None)
+        self._auto_miss_counts[label] = 0
         return contours[int(np.argmax(scores))]
 
     def _choose_manual_person_reacquisition(
@@ -414,14 +429,14 @@ class ClassicalSceneDetector:
         pcx, pcy = px + pw / 2.0, py + ph / 2.0
         previous_area = max(pw * ph, 1.0)
         frame_diag = float(np.hypot(shape_hw[1], shape_hw[0]))
-        max_distance = min(0.35, 0.08 + 0.05 * self.person_roi_tracker.lost_frames) * frame_diag
+        max_distance = min(0.16, 0.06 + 0.03 * self.person_roi_tracker.lost_frames) * frame_diag
         candidates = []
         for contour in contours:
             x, y, w, h = cv2.boundingRect(contour)
             area_ratio = max(w * h, 1.0) / previous_area
             cx, cy = x + w / 2.0, y + h / 2.0
             distance = float(np.hypot(cx - pcx, cy - pcy))
-            if distance > max_distance or not (0.20 <= area_ratio <= 5.0):
+            if distance > max_distance or not (0.45 <= area_ratio <= 2.2):
                 continue
             top_h = max(1, int(0.45 * h))
             skin_ratio = float(np.count_nonzero(skin_mask[y : y + top_h, x : x + w])) / max(w * top_h, 1)
@@ -573,14 +588,24 @@ class ClassicalSceneDetector:
 
         if person_entity is None and valid_fg and not self.person_roi_tracker.manual_mode:
             person_scores = []
+            obj_cx = obj_entity.centroid_px[0] if obj_entity is not None else None
+            obj_cy = obj_entity.centroid_px[1] if obj_entity is not None else None
+            frame_diag = float(np.hypot(shape_hw[1], shape_hw[0]))
             for c in valid_fg:
                 area = cv2.contourArea(c)
                 x, y, w, h = cv2.boundingRect(c)
                 top_h = max(1, int(0.45 * h))
                 skin_pixels = int(np.count_nonzero(skin_mask[y : y + top_h, x : x + w]))
                 skin_ratio = skin_pixels / float(max(w * top_h, 1))
-                aspect_bonus = 1.35 if (h / float(max(w, 1))) >= 1.1 else 1.0
-                person_scores.append(area * aspect_bonus * (1.0 + 3.5 * min(skin_ratio, 0.35)))
+                aspect = h / float(max(w, 1))
+                aspect_bonus = 2.0 if aspect >= 1.4 else (1.35 if aspect >= 1.1 else 0.7)
+                obj_bonus = 1.0
+                if obj_cx is not None and obj_cy is not None:
+                    cx, cy = x + 0.5 * w, y + 0.5 * h
+                    dist_obj = float(np.hypot(cx - obj_cx, cy - obj_cy)) / max(frame_diag, 1.0)
+                    # Prioritaskan siluet berdiri yang dekat/memegang objek target.
+                    obj_bonus = 1.0 + 1.5 * max(0.0, 1.0 - dist_obj / 0.35)
+                person_scores.append(area * aspect_bonus * obj_bonus * (1.0 + 3.5 * min(skin_ratio, 0.35)))
 
             best_person_cnt = self._choose_contour(valid_fg, "MAHASISWA", person_scores, shape_hw)
             if best_person_cnt is not None:

@@ -42,6 +42,8 @@ class StereoDepthEngine:
         self.block_size = block_size if block_size % 2 == 1 else block_size + 1
         self.matcher_type = matcher_type
         self.disparity_sign: Optional[int] = None
+        self.swap_maps: Optional[bool] = None
+        self.dy_offset: Optional[int] = None
         self._build_matcher(matcher_type)
         self._erode_kern = np.ones((5, 5), dtype=np.uint8)
 
@@ -59,6 +61,10 @@ class StereoDepthEngine:
                 bm_block += 1
             matcher = cv2.StereoBM_create(numDisparities=num_disparities, blockSize=bm_block)
             matcher.setMinDisparity(min_disparity)
+            matcher.setUniquenessRatio(10)
+            matcher.setTextureThreshold(5)
+            matcher.setSpeckleWindowSize(50)
+            matcher.setSpeckleRange(2)
             return matcher
         b = self.block_size
         return cv2.StereoSGBM_create(
@@ -89,9 +95,70 @@ class StereoDepthEngine:
         self._build_matcher(next_mode)
         return self.matcher_type.upper()
 
+    def _eval_pair_alignment(self, rect_left: np.ndarray, rect_right: np.ndarray) -> float:
+        """Score rectification alignment using both disparity directions at processing scale."""
+        H, W = rect_left.shape[:2]
+        if self.proc_scale < 0.99:
+            sw = max(32, int(round(W * self.proc_scale)))
+            sh = max(32, int(round(H * self.proc_scale)))
+            sl = cv2.resize(rect_left, (sw, sh), interpolation=cv2.INTER_AREA)
+            sr = cv2.resize(rect_right, (sw, sh), interpolation=cv2.INTER_AREA)
+        else:
+            sl, sr = rect_left, rect_right
+        if self.matcher_type == "bm":
+            sl = cv2.cvtColor(sl, cv2.COLOR_BGR2GRAY)
+            sr = cv2.cvtColor(sr, cv2.COLOR_BGR2GRAY)
+        nd = self._scaled_num_disp
+        q_pos = self._direction_quality(self.matchers[1].compute(sl, sr), 0, nd)
+        q_neg = self._direction_quality(self.matchers[-1].compute(sl, sr), -nd, nd)
+        return max(q_pos, q_neg)
+
+    def active_rectification_matrices(self) -> Tuple[np.ndarray, np.ndarray]:
+        """Return (R_left, P_left) actually used to produce rect_left."""
+        if self.swap_maps:
+            return self.calib.R2, self.calib.P2
+        return self.calib.R1, self.calib.P1
+
     def rectify_pair(self, raw_left: np.ndarray, raw_right: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
-        rect_l = cv2.remap(raw_left, self.calib.map1x, self.calib.map1y, cv2.INTER_LINEAR)
-        rect_r = cv2.remap(raw_right, self.calib.map2x, self.calib.map2y, cv2.INTER_LINEAR)
+        if self.swap_maps is None:
+            rl_norm = cv2.remap(raw_left, self.calib.map1x, self.calib.map1y, cv2.INTER_LINEAR)
+            rr_norm = cv2.remap(raw_right, self.calib.map2x, self.calib.map2y, cv2.INTER_LINEAR)
+            rl_swap = cv2.remap(raw_left, self.calib.map2x, self.calib.map2y, cv2.INTER_LINEAR)
+            rr_swap = cv2.remap(raw_right, self.calib.map1x, self.calib.map1y, cv2.INTER_LINEAR)
+            q_norm = self._eval_pair_alignment(rl_norm, rr_norm)
+            q_swap = self._eval_pair_alignment(rl_swap, rr_swap)
+            self.swap_maps = q_swap > q_norm + 0.08
+            if self.swap_maps:
+                print(f"[STEREO] Peta rektifikasi ditukar otomatis (left<->right) agar sesuai kalibrasi (skor {q_swap:.3f} vs {q_norm:.3f}).")
+                rect_l, rect_r = rl_swap, rr_swap
+            else:
+                rect_l, rect_r = rl_norm, rr_norm
+        elif self.swap_maps:
+            rect_l = cv2.remap(raw_left, self.calib.map2x, self.calib.map2y, cv2.INTER_LINEAR)
+            rect_r = cv2.remap(raw_right, self.calib.map1x, self.calib.map1y, cv2.INTER_LINEAR)
+        else:
+            rect_l = cv2.remap(raw_left, self.calib.map1x, self.calib.map1y, cv2.INTER_LINEAR)
+            rect_r = cv2.remap(raw_right, self.calib.map2x, self.calib.map2y, cv2.INTER_LINEAR)
+
+        if self.dy_offset is None:
+            H, W = rect_r.shape[:2]
+            base_q = self._eval_pair_alignment(rect_l, rect_r)
+            best_dy, best_q = 0, base_q
+            for dy in (-8, -4, 4, 8):
+                M = np.float32([[1.0, 0.0, 0.0], [0.0, 1.0, float(dy)]])
+                shifted_r = cv2.warpAffine(rect_r, M, (W, H))
+                q = self._eval_pair_alignment(rect_l, shifted_r)
+                if q > best_q:
+                    best_q = q
+                    best_dy = dy
+            self.dy_offset = best_dy if best_q > base_q + 0.015 else 0
+            if self.dy_offset != 0:
+                print(f"[STEREO] Kompensasi offset epipolar vertikal otomatis: dy={self.dy_offset:+d} px (skor {best_q:.3f} vs {base_q:.3f}).")
+
+        if self.dy_offset:
+            H, W = rect_r.shape[:2]
+            M = np.float32([[1.0, 0.0, 0.0], [0.0, 1.0, float(self.dy_offset)]])
+            rect_r = cv2.warpAffine(rect_r, M, (W, H))
         return rect_l, rect_r
 
     def compute_disparity(self, rect_left: np.ndarray, rect_right: np.ndarray) -> np.ndarray:
@@ -132,10 +199,11 @@ class StereoDepthEngine:
 
     def colorize_disparity(self, disp_px: np.ndarray) -> np.ndarray:
         signed_disp = disp_px * (self.disparity_sign or 1)
+        valid = (signed_disp > 0.5) & (signed_disp < float(self.num_disparities) - 1.0)
         clipped = np.clip(signed_disp, 0.0, float(self.num_disparities))
         norm = (clipped / float(self.num_disparities) * 255.0).astype(np.uint8)
         colored = cv2.applyColorMap(norm, cv2.COLORMAP_TURBO)
-        colored[signed_disp <= 0.5] = (18, 18, 22)
+        colored[~valid] = (18, 18, 22)
         return colored
 
     def _epipolar_template_disparity(

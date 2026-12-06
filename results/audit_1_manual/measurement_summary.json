@@ -1,0 +1,143 @@
+{
+  "source_mode": "video",
+  "frames_processed": 326,
+  "matcher": "SGBM",
+  "calibration": {
+    "image_size_px": [
+      640,
+      480
+    ],
+    "focal_length_px": 455.5,
+    "baseline_cm": 11.9,
+    "max_distance_cm": 300.0
+  },
+  "fps_mean": 9.52,
+  "tracking_and_coverage": {
+    "MAHASISWA": {
+      "tracked_frames": 326,
+      "valid_stereo_frames": 137
+    },
+    "OBJEK": {
+      "tracked_frames": 326,
+      "valid_stereo_frames": 326
+    }
+  },
+  "measurements": {
+    "MAHASISWA": {
+      "distance_z_cm": {
+        "samples": 137,
+        "mean": 144.06,
+        "median": 144.06,
+        "std_dev": 0.0,
+        "relative_std_pct": 0.0,
+        "min": 144.06,
+        "max": 144.06
+      },
+      "width_cm": {
+        "samples": 137,
+        "mean": 58.07,
+        "median": 58.19,
+        "std_dev": 0.78,
+        "relative_std_pct": 1.34,
+        "min": 56.93,
+        "max": 63.57
+      },
+      "height_cm": {
+        "samples": 137,
+        "mean": 138.54,
+        "median": 138.84,
+        "std_dev": 1.62,
+        "relative_std_pct": 1.17,
+        "min": 136.0,
+        "max": 148.96
+      },
+      "depth_span_cm": {
+        "samples": 137,
+        "mean": 25.27,
+        "median": 23.56,
+        "std_dev": 5.15,
+        "relative_std_pct": 21.84,
+        "min": 14.65,
+        "max": 38.78
+      },
+      "disparity_px": {
+        "samples": 137,
+        "mean": 37.61,
+        "median": 37.61,
+        "std_dev": 0.0,
+        "relative_std_pct": 0.0,
+        "min": 37.61,
+        "max": 37.61
+      }
+    },
+    "OBJEK": {
+      "distance_z_cm": {
+        "samples": 326,
+        "mean": 147.33,
+        "median": 144.06,
+        "std_dev": 7.08,
+        "relative_std_pct": 4.91,
+        "min": 134.44,
+        "max": 158.85
+      },
+      "width_cm": {
+        "samples": 326,
+        "mean": 18.23,
+        "median": 17.74,
+        "std_dev": 1.05,
+        "relative_std_pct": 5.93,
+        "min": 16.82,
+        "max": 20.76
+      },
+      "height_cm": {
+        "samples": 326,
+        "mean": 19.04,
+        "median": 19.03,
+        "std_dev": 0.86,
+        "relative_std_pct": 4.52,
+        "min": 17.3,
+        "max": 20.88
+      },
+      "depth_span_cm": {
+        "samples": 326,
+        "mean": 2.65,
+        "median": 2.29,
+        "std_dev": 2.01,
+        "relative_std_pct": 87.48,
+        "min": 0.0,
+        "max": 7.75
+      },
+      "disparity_px": {
+        "samples": 326,
+        "mean": 36.87,
+        "median": 37.61,
+        "std_dev": 1.76,
+        "relative_std_pct": 4.67,
+        "min": 34.11,
+        "max": 40.31
+      }
+    }
+  },
+  "object_to_person_3d_distance_cm": {
+    "samples": 137,
+    "mean": 30.34,
+    "median": 30.12,
+    "std_dev": 2.08,
+    "relative_std_pct": 6.92,
+    "min": 29.26,
+    "max": 47.82
+  },
+  "manual_3d_measurements": [],
+  "person_height_reference": {
+    "method": "median kedalaman objek pegangan, dibatasi median kedalaman kepala bila objek terukur lebih jauh",
+    "reference_depth_z_cm": 144.06,
+    "reference_depth_cv_pct": 4.91,
+    "frames": 326,
+    "head_depth_reference_z_cm": 173.54
+  },
+  "object_dimensions_method": "sisi pendek/panjang minAreaRect pada mask warna; kedalaman objek dibatasi ke median kedalaman kepala jika objek terukur lebih jauh",
+  "ground_truth_evaluation": {
+    "MAHASISWA": {},
+    "OBJEK": {}
+  }
+}

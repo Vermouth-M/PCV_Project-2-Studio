@@ -37,15 +37,4 @@ def apply_held_object_references(
     if obj is not None and manual_object:
         held_object_depths_cm.append(float(obj.distance_z_cm))
 
-    # Use the held object's stable depth as the person's torso-plane reference.
-    if person is not None and len(held_object_depths_cm) >= 3:
-        z_ref = float(np.median(held_object_depths_cm))
-        scale = z_ref / max(person.distance_z_cm, 1e-6)
-        person.distance_z_cm = z_ref
-        person.width_cm *= scale
-        person.height_cm *= scale
-        person.disparity_px = (focal_px * baseline_cm) / z_ref
-        x_cm, y_cm, _ = person.xyz_cm
-        person.xyz_cm = (x_cm * scale, y_cm * scale, z_ref)
-
     return person, obj
