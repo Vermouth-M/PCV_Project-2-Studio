@@ -32,6 +32,7 @@ class VisualROITracker:
         self.allow_partial = False
         self.partial_target = False
         self.color_model: Optional[Tuple[int, int, int]] = None
+        self.last_rotated_size_px: Optional[Tuple[float, float]] = None
 
     @property
     def active(self) -> bool:
@@ -88,6 +89,7 @@ class VisualROITracker:
         self.allow_partial = False
         self.partial_target = False
         self.color_model = None
+        self.last_rotated_size_px = None
         if forget_manual:
             self.manual_mode = False
             self.last_bbox = None
@@ -104,16 +106,20 @@ class VisualROITracker:
         frame_edges = cv2.Canny(gray, 45, 120)
         H, W = gray.shape[:2]
         x, y, w, h = self.bbox
-        # Gradually widen reacquisition area while the target is missing.
-        recovery = min(6, self.lost_frames)
-        pad_x = max(48, int((0.8 + 0.45 * recovery) * w))
-        pad_y = max(48, int((0.8 + 0.45 * recovery) * h))
-        sx0, sy0 = max(0, int(x) - pad_x), max(0, int(y) - pad_y)
-        sx1, sy1 = min(W, int(x + w) + pad_x), min(H, int(y + h) + pad_y)
+        # Expand quickly after a miss. A narrow search window permanently loses a
+        # target that moves farther than one box in a frame or is briefly occluded.
+        recovery = min(10, self.lost_frames)
+        pad_x = max(64, int((1.0 + 0.65 * recovery) * w))
+        pad_y = max(64, int((1.0 + 0.65 * recovery) * h))
+        if recovery >= 5:
+            sx0, sy0, sx1, sy1 = 0, 0, W, H
+        else:
+            sx0, sy0 = max(0, int(x) - pad_x), max(0, int(y) - pad_y)
+            sx1, sy1 = min(W, int(x + w) + pad_x), min(H, int(y + h) + pad_y)
         search_gray = gray[sy0:sy1, sx0:sx1]
         search_edges = frame_edges[sy0:sy1, sx0:sx1]
         best = None
-        for scale in (0.88, 0.94, 1.0, 1.06, 1.12):
+        for scale in (0.75, 0.84, 0.92, 1.0, 1.08, 1.16, 1.25):
             tw, th = max(12, int(round(w * scale))), max(12, int(round(h * scale)))
             if tw >= search_gray.shape[1] or th >= search_gray.shape[0]:
                 continue
@@ -178,7 +184,15 @@ class VisualROITracker:
         hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
         hue, sat, val = self.color_model
         hue_delta = min(14, max(8, int(0.12 * (hue + 1))))
-        lo = (max(0, hue - hue_delta), max(70, sat - 85), max(55, val - 130))
+        # Track the saturated painted face, not hands/shirt or the pale rim.
+        # Those extra pixels inflate both reported object dimensions.
+        # Keep the bounds tied to the sampled paint color. A fixed saturation
+        # floor of 125 rejects valid darker/less saturated samples entirely.
+        lo = (
+            max(0, hue - hue_delta),
+            max(45, min(110, sat - 40)),
+            max(40, min(110, val - 80)),
+        )
         hi = (min(179, hue + hue_delta), 255, 255)
         mask = cv2.inRange(hsv, lo, hi)
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
@@ -196,10 +210,12 @@ class VisualROITracker:
             ncx, ncy = nx + 0.5 * bw, ny + 0.5 * bh
             distance = float(np.hypot(ncx - center_x, ncy - center_y))
             scale_penalty = abs(np.log(max(bw * bh, 1) / max(w * h, 1)))
-            candidates.append((distance / max(w, h, 1) + 0.35 * scale_penalty, nx, ny, bw, bh))
+            candidates.append((distance / max(w, h, 1) + 0.35 * scale_penalty, nx, ny, bw, bh, contour))
         if not candidates:
             return None
-        _, nx, ny, nw, nh = min(candidates, key=lambda item: item[0])
+        _, nx, ny, nw, nh, contour = min(candidates, key=lambda item: item[0])
+        (_, _), (rw, rh), _ = cv2.minAreaRect(contour)
+        self.last_rotated_size_px = (float(min(rw, rh)), float(max(rw, rh)))
         return (float(nx), float(ny), float(nw), float(nh))
 
     def update(self, frame_bgr: np.ndarray) -> Optional[Tuple[int, int, int, int]]:
@@ -207,10 +223,15 @@ class VisualROITracker:
             return None
         H, W = frame_bgr.shape[:2]
         candidate = None
+        recovered = False
+        color_candidate = False
+        was_lost = self.lost_frames > 0
+        self.last_rotated_size_px = None
         if self.color_model is not None:
             candidate = self._update_local_color(frame_bgr)
             if candidate is not None:
                 self.backend = "HSV-local"
+                color_candidate = True
         if candidate is None and self.tracker is not None and not self.use_template:
             try:
                 ok, box = self.tracker.update(frame_bgr)
@@ -222,20 +243,18 @@ class VisualROITracker:
                     if self.validate_appearance and self._appearance_score(frame_bgr, candidate) < 0.42:
                         candidate = self._update_template(frame_bgr)
                         if candidate is not None:
-                            self.use_template = True
-                            self.backend = f"{self.backend}+template"
+                            recovered = True
                 else:
                     # Keep CSRT/KCF as primary, use template matching to reacquire locally.
                     candidate = self._update_template(frame_bgr)
                     if candidate is not None:
-                        self.use_template = True
-                        self.backend = f"{self.backend}+template"
+                        recovered = True
             except Exception:
                 candidate = self._update_template(frame_bgr)
-                self.use_template = True
-                self.backend = f"{self.backend}+template"
+                recovered = candidate is not None
         elif candidate is None:
             candidate = self._update_template(frame_bgr)
+            recovered = candidate is not None
 
         if candidate is None:
             self._mark_lost()
@@ -270,6 +289,23 @@ class VisualROITracker:
         self.bbox = tuple(alpha * current + (1.0 - alpha) * old for current, old in zip(candidate, self.bbox))
         self.last_bbox = self.bbox
         self.lost_frames = 0
+        # OpenCV trackers often remain internally corrupted after an occlusion.
+        # Reinitialize on reacquisition (or a color-model lock) so the next miss
+        # starts from the recovered location instead of the stale internal state.
+        if recovered or (color_candidate and was_lost and self.tracker is not None):
+            self.tracker, tracker_name = self._create_cv_tracker()
+            if self.tracker is not None:
+                try:
+                    self.tracker.init(frame_bgr, tuple(int(round(v)) for v in self.bbox))
+                    self.backend = f"{tracker_name}+recovered"
+                    self.use_template = False
+                except Exception:
+                    self.tracker = None
+                    self.backend = "template"
+                    self.use_template = True
+            else:
+                self.backend = "template"
+                self.use_template = True
         bx, by, bw, bh = self.bbox
         return (int(round(bx)), int(round(by)), int(round(bw)), int(round(bh)))
 
@@ -366,6 +402,34 @@ class ClassicalSceneDetector:
         # kotak target lama dengan objek lain yang baru masuk ke frame.
         self._auto_bboxes.pop(label, None)
         return contours[int(np.argmax(scores))]
+
+    def _choose_manual_person_reacquisition(
+        self, contours: list, shape_hw: Tuple[int, int], skin_mask: np.ndarray
+    ):
+        """Find the foreground silhouette nearest the last manual person box."""
+        previous = self.person_roi_tracker.last_bbox or self.person_roi_tracker.bbox
+        if previous is None or not contours:
+            return None
+        px, py, pw, ph = previous
+        pcx, pcy = px + pw / 2.0, py + ph / 2.0
+        previous_area = max(pw * ph, 1.0)
+        frame_diag = float(np.hypot(shape_hw[1], shape_hw[0]))
+        max_distance = min(0.35, 0.08 + 0.05 * self.person_roi_tracker.lost_frames) * frame_diag
+        candidates = []
+        for contour in contours:
+            x, y, w, h = cv2.boundingRect(contour)
+            area_ratio = max(w * h, 1.0) / previous_area
+            cx, cy = x + w / 2.0, y + h / 2.0
+            distance = float(np.hypot(cx - pcx, cy - pcy))
+            if distance > max_distance or not (0.20 <= area_ratio <= 5.0):
+                continue
+            top_h = max(1, int(0.45 * h))
+            skin_ratio = float(np.count_nonzero(skin_mask[y : y + top_h, x : x + w])) / max(w * top_h, 1)
+            aspect_bonus = 0.04 if h / max(w, 1) >= 1.1 else 0.0
+            skin_bonus = 0.06 * min(skin_ratio / 0.15, 1.0)
+            cost = distance / max(frame_diag, 1.0) + 0.18 * abs(float(np.log(area_ratio))) - aspect_bonus - skin_bonus
+            candidates.append((cost, contour))
+        return min(candidates, key=lambda item: item[0])[1] if candidates else None
 
     def _smooth_auto_entity(self, entity: Optional[TrackedEntity]) -> Optional[TrackedEntity]:
         if entity is None:
@@ -464,26 +528,12 @@ class ClassicalSceneDetector:
         manual_obj_box = self.obj_roi_tracker.update(rect_left_bgr)
         if manual_obj_box is not None:
             obj_entity = self._entity_from_bbox("OBJEK", manual_obj_box, shape_hw)
+            if self.obj_roi_tracker.last_rotated_size_px is not None:
+                obj_entity.rotated_size_px = self.obj_roi_tracker.last_rotated_size_px
 
         manual_person_box = self.person_roi_tracker.update(rect_left_bgr)
         if manual_person_box is not None:
             person_entity = self._entity_from_bbox("MAHASISWA", manual_person_box, shape_hw)
-        elif self.person_roi_tracker.manual_mode and self.person_roi_tracker.last_bbox is not None:
-            # Keep the last selected region visible after tracker loss. Measurement is
-            # suppressed by the caller while the tracker is inactive.
-            last_box = tuple(int(round(v)) for v in self.person_roi_tracker.last_bbox)
-            person_entity = self._entity_from_bbox("MAHASISWA", last_box, shape_hw)
-
-        if manual_person_box is not None and person_entity is not None and person_entity.mask is not None:
-            # Use the head as the depth anchor. The lower torso/legs can overlap
-            # the floor or foreground; the head is visible and away from the held object.
-            x, y, w, h = person_entity.bbox
-            head_mask = np.zeros(shape_hw, dtype=np.uint8)
-            x0, x1 = x + int(0.18 * w), x + int(0.72 * w)
-            y0, y1 = y + int(0.02 * h), y + int(0.22 * h)
-            head_mask[max(0, y0) : min(shape_hw[0], y1), max(0, x0) : min(shape_hw[1], x1)] = 255
-            if np.count_nonzero(head_mask) >= 100:
-                person_entity.mask = head_mask
 
         # Pisahkan objek via HSV lebih dulu agar tetap terdeteksi mandiri saat dipegang di depan baju mahasiswa.
         if obj_entity is None and self.use_hsv_object and not self.obj_roi_tracker.manual_mode:
@@ -510,6 +560,17 @@ class ClassicalSceneDetector:
         cnts_fg, _ = cv2.findContours(fg_for_person, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         valid_fg = [c for c in cnts_fg if cv2.contourArea(c) >= self.min_area_px]
 
+        # Manual trackers can drift or fail under blur/occlusion. If that happens,
+        # reacquire the person from the foreground silhouette near the last box.
+        if person_entity is None and self.person_roi_tracker.manual_mode and valid_fg:
+            reacquired = self._choose_manual_person_reacquisition(valid_fg, shape_hw, skin_mask)
+            if reacquired is not None:
+                person_entity = self._entity_from_contour("MAHASISWA", reacquired, shape_hw)
+                self.person_roi_tracker.init(rect_left_bgr, person_entity.bbox)
+                self.person_roi_tracker.allow_partial = True
+                self.person_roi_tracker.validate_appearance = False
+                manual_person_box = person_entity.bbox
+
         if person_entity is None and valid_fg and not self.person_roi_tracker.manual_mode:
             person_scores = []
             for c in valid_fg:
@@ -525,6 +586,17 @@ class ClassicalSceneDetector:
             if best_person_cnt is not None:
                 person_entity = self._smooth_auto_entity(self._entity_from_contour("MAHASISWA", best_person_cnt, shape_hw))
                 valid_fg = [c for c in valid_fg if c is not best_person_cnt]
+
+        if manual_person_box is not None and person_entity is not None and person_entity.mask is not None:
+            # Use the head as the depth anchor. The lower torso/legs can overlap
+            # the floor or foreground; the head is visible and away from the held object.
+            x, y, w, h = person_entity.bbox
+            head_mask = np.zeros(shape_hw, dtype=np.uint8)
+            x0, x1 = x + int(0.18 * w), x + int(0.72 * w)
+            y0, y1 = y + int(0.02 * h), y + int(0.22 * h)
+            head_mask[max(0, y0) : min(shape_hw[0], y1), max(0, x0) : min(shape_hw[1], x1)] = 255
+            if np.count_nonzero(head_mask) >= 100:
+                person_entity.mask = head_mask
 
         # Kontur sisa terbesar dipakai sebagai objek apabila target tidak memiliki warna HSV mencolok.
         if obj_entity is None and valid_fg and not self.obj_roi_tracker.manual_mode:

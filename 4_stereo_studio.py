@@ -13,7 +13,8 @@ import numpy as np
 from core.calibration_io import load_stereo_calibration
 from core.camera_stream import FPSMeter, StereoVideoStream, parse_source
 from core.detector import ClassicalSceneDetector, HSV_OBJECT_PRESETS
-from core.hud_renderer import draw_entity_measurement
+from core.hud_renderer import draw_entity_measurement, draw_entity_tracking_status
+from core.measurement_policy import apply_held_object_references
 from core.stereo_depth import Measurement3D, StereoDepthEngine
 
 
@@ -285,6 +286,8 @@ class StereoDepthStudio:
         self.calibration = load_stereo_calibration(config.calibration_path)
         self.state = StudioState()
         self.frame_rate_meter = FPSMeter()
+        self.person_head_depth_samples: list[float] = []
+        self.held_object_depth_samples: list[float] = []
         self.mode_label = "SYNTHETIC" if config.mode == "synthetic" else config.mode.upper()
 
         left_source, right_source, background_path = resolve_sources(config)
@@ -391,22 +394,46 @@ class StereoDepthStudio:
 
         person_measurement = (
             self.depth_engine.measure_entity(person_entity, disparity_map, gray_left, gray_right)
-            if person_entity is not None else None
+            if person_entity is not None
+            and not self.scene_detector.person_roi_tracker.partial_target
+            and (not self.scene_detector.person_roi_tracker.manual_mode or self.scene_detector.person_roi_tracker.active)
+            else None
         )
         object_measurement = (
             self.depth_engine.measure_entity(object_entity, disparity_map, gray_left, gray_right)
             if object_entity is not None else None
         )
+        person_measurement, object_measurement = apply_held_object_references(
+            person_measurement,
+            object_measurement,
+            self.person_head_depth_samples,
+            self.held_object_depth_samples,
+            track_person_depth=(
+                person_measurement is not None
+                and self.scene_detector.person_roi_tracker.active
+                and not self.scene_detector.person_roi_tracker.partial_target
+            ),
+            manual_object=self.scene_detector.obj_roi_tracker.manual_mode,
+            focal_px=self.calibration.focal_px,
+            baseline_cm=self.calibration.baseline_cm,
+        )
 
         annotated_left = rectified_left.copy()
         if person_measurement is not None:
             draw_entity_measurement(annotated_left, person_measurement, ACCENT_AMBER, is_stereo=True)
+        elif person_entity is not None:
+            status = "SEBAGIAN DI LUAR FRAME" if self.scene_detector.person_roi_tracker.partial_target else "DISPARITAS TIDAK VALID"
+            draw_entity_tracking_status(annotated_left, person_entity, ACCENT_AMBER, status)
         if object_measurement is not None:
             draw_entity_measurement(annotated_left, object_measurement, ACCENT_CYAN, is_stereo=True)
+        elif object_entity is not None:
+            draw_entity_tracking_status(annotated_left, object_entity, ACCENT_CYAN)
         self._draw_ruler(annotated_left)
 
         valid_match_percent = (
-            100.0 * float(np.count_nonzero(disparity_map > 1.5)) / max(disparity_map.size, 1)
+            100.0 * float(np.count_nonzero(
+                disparity_map * (self.depth_engine.disparity_sign or 1) > 1.5
+            )) / max(disparity_map.size, 1)
         )
         elapsed_seconds = time.perf_counter() - frame_started_at
         frames_per_second, frame_time_ms = self.frame_rate_meter.update_from_duration(elapsed_seconds)
@@ -471,6 +498,8 @@ class StereoDepthStudio:
             self._select_roi(latest_frame, select_object=(key_code == ord("o")))
         elif key_code == ord("r"):
             self.scene_detector.reset_manual_rois()
+            self.person_head_depth_samples.clear()
+            self.held_object_depth_samples.clear()
             state.ruler_points_px.clear()
             state.ruler_points_xyz.clear()
             state.selected_sample = None

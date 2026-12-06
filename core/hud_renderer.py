@@ -4,6 +4,7 @@ import cv2
 import numpy as np
 
 from core.stereo_depth import Measurement3D
+from core.detector import TrackedEntity
 
 
 def draw_label_box(
@@ -61,6 +62,19 @@ def draw_entity_measurement(
     if label_y < 46:
         label_y = y + 6
     draw_label_box(canvas, lines, (x, label_y), color_bgr)
+
+
+def draw_entity_tracking_status(
+    canvas: np.ndarray,
+    entity: TrackedEntity,
+    color_bgr: Tuple[int, int, int],
+    status: str = "DISPARITAS TIDAK VALID",
+) -> None:
+    """Keep a detected/tracked box visible when stereo depth is unavailable."""
+    x, y, w, h = entity.bbox
+    cv2.rectangle(canvas, (x, y), (x + w, y + h), color_bgr, 2)
+    label_y = y - 26 if y >= 72 else y + 4
+    draw_label_box(canvas, [f"{entity.label} | {status}"], (x, label_y), color_bgr, font_scale=0.42)
 
 
 def draw_pair_distance(
