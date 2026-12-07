@@ -6,14 +6,12 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 import cv2
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
 import numpy as np
 
 from core.calibration_io import load_stereo_calibration
 from core.camera_stream import FPSMeter, StereoVideoStream, parse_source
-from core.detector import ClassicalSceneDetector, HSV_OBJECT_PRESETS
+from core.detector import HSV_OBJECT_PRESETS
+from core.auto_roi import AutoROIDetector
 from core.hud_renderer import (
     draw_entity_measurement,
     draw_entity_tracking_status,
@@ -31,69 +29,91 @@ def save_comparison_chart(records: List[Dict[str, Any]], chart_path: Path, has_g
     if not records:
         return
     chart_path.parent.mkdir(parents=True, exist_ok=True)
-    frames = [r["frame"] for r in records]
-    z_stereo = [r["stereo_z_obj_cm"] for r in records]
-    z_single = [r["single_z_obj_cm"] for r in records]
-    h_stereo = [r["stereo_h_obj_cm"] for r in records]
-    h_single = [r["single_h_obj_cm"] for r in records]
-    fps_stereo = [r["stereo_fps"] for r in records]
-    fps_single = [r["single_fps"] for r in records]
+    canvas = np.full((520, 1560, 3), (248, 249, 251), dtype=np.uint8)
+    panels = [
+        ("JARAK OBJEK Z (cm)", "stereo_z_obj_cm", "single_z_obj_cm", "gt_z_obj_cm", "Jarak"),
+        ("TINGGI OBJEK (cm)", "stereo_h_obj_cm", "single_h_obj_cm", "gt_h_obj_cm", "Tinggi"),
+    ]
+    colors = [(80, 155, 45), (20, 105, 220), (35, 35, 35)]
+    font = cv2.FONT_HERSHEY_SIMPLEX
 
-    fig, axes = plt.subplots(1, 3, figsize=(15.5, 4.6), dpi=140)
-    fig.patch.set_facecolor("#f8f9fb")
+    def label(text: str, point: tuple[int, int], scale: float = 0.48, color=(45, 50, 58), thickness: int = 1) -> None:
+        cv2.putText(canvas, text, point, font, scale, color, thickness, cv2.LINE_AA)
 
-    # Panel 1: Estimasi Jarak Objek (Z)
-    ax0 = axes[0]
-    if has_gt:
-        ax0.plot(frames, [r["gt_z_obj_cm"] for r in records], "k--", lw=2.0, label="Ground Truth (Meteran)")
-    ax0.plot(frames, z_stereo, color="#1b9e5a", lw=2.2, label="Stereo Kamera (Disparitas)")
-    ax0.plot(frames, z_single, color="#d95f02", lw=2.0, label="Single Kamera (Triangle Sim.)")
-    ax0.set_title("Perbandingan Estimasi Jarak Objek (Z)", fontsize=10.5, fontweight="bold")
-    ax0.set_xlabel("Frame Video")
-    ax0.set_ylabel("Jarak dari Kamera (cm)")
-    ax0.grid(True, alpha=0.3)
-    ax0.legend(fontsize=8.5)
+    for panel_index, (title, key_st, key_mo, key_gt, axis_name) in enumerate(panels):
+        x0 = 14 + panel_index * 518
+        x1 = x0 + 506
+        cv2.rectangle(canvas, (x0, 14), (x1, 505), (255, 255, 255), -1)
+        cv2.rectangle(canvas, (x0, 14), (x1, 505), (218, 222, 228), 1)
+        label(title, (x0 + 16, 43), 0.62, (32, 40, 49), 2)
+        plot = (x0 + 54, 74, x1 - 18, 414)
+        px0, py0, px1, py1 = plot
+        values = [np.asarray([r[key_st] for r in records], dtype=np.float64),
+                  np.asarray([r[key_mo] for r in records], dtype=np.float64)]
+        names = ["Stereo", "Monokular"]
+        plot_colors = colors[:2]
+        if has_gt and all(key_gt in r for r in records):
+            values.append(np.asarray([r[key_gt] for r in records], dtype=np.float64))
+            names.append("Meteran / GT")
+            plot_colors.append(colors[2])
+        all_values = np.concatenate(values)
+        all_values = all_values[np.isfinite(all_values)]
+        if all_values.size == 0:
+            continue
+        low, high = float(np.min(all_values)), float(np.max(all_values))
+        pad = max((high - low) * 0.10, abs(high) * 0.03, 1.0)
+        low, high = low - pad, high + pad
+        for tick in range(5):
+            y = py1 - int(round(tick * (py1 - py0) / 4))
+            value = low + (high - low) * tick / 4.0
+            cv2.line(canvas, (px0, y), (px1, y), (229, 232, 236), 1, cv2.LINE_AA)
+            label(f"{value:.0f}", (x0 + 6, y + 5), 0.37, (105, 111, 120))
+        cv2.line(canvas, (px0, py0), (px0, py1), (100, 108, 118), 1)
+        cv2.line(canvas, (px0, py1), (px1, py1), (100, 108, 118), 1)
+        count = len(records)
+        for series, color in zip(values, plot_colors):
+            points = []
+            for i, value in enumerate(series):
+                if not np.isfinite(value):
+                    if len(points) > 1:
+                        cv2.polylines(canvas, [np.asarray(points, np.int32)], False, color, 2, cv2.LINE_AA)
+                    points = []
+                    continue
+                x = px0 + int(round(i * (px1 - px0) / max(count - 1, 1)))
+                y = py1 - int(round((float(value) - low) * (py1 - py0) / max(high - low, 1e-9)))
+                points.append((x, y))
+            if len(points) > 1:
+                cv2.polylines(canvas, [np.asarray(points, np.int32)], False, color, 2, cv2.LINE_AA)
+        label("Frame video", (px0 + 135, py1 + 25), 0.4, (90, 98, 108))
+        legend_y = 464
+        for j, (name, color) in enumerate(zip(names, plot_colors)):
+            lx = x0 + 24 + j * 155
+            cv2.line(canvas, (lx, legend_y - 5), (lx + 25, legend_y - 5), color, 3, cv2.LINE_AA)
+            label(name, (lx + 32, legend_y), 0.39, (75, 82, 91))
 
-    # Panel 2: Estimasi Tinggi Objek (H) saat objek bergerak & berotasi
-    ax1 = axes[1]
-    if has_gt:
-        ax1.plot(frames, [r["gt_h_obj_cm"] for r in records], "k--", lw=2.0, label="Tinggi Asli (32.0 cm)")
-    ax1.plot(frames, h_stereo, color="#1b9e5a", lw=2.2, label="Stereo Kamera")
-    ax1.plot(frames, h_single, color="#d95f02", lw=2.0, label="Single Kamera")
-    ax1.set_title("Stabilitas Pengukuran Tinggi Objek (H)", fontsize=10.5, fontweight="bold")
-    ax1.set_xlabel("Frame Video")
-    ax1.set_ylabel("Tinggi Terukur (cm)")
-    ax1.grid(True, alpha=0.3)
-    ax1.legend(fontsize=8.5)
-
-    # Panel 3: Perbandingan Kecepatan Komputasi (FPS)
-    ax2 = axes[2]
-    mean_st_fps = float(np.mean(fps_stereo[3:])) if len(fps_stereo) > 3 else float(np.mean(fps_stereo))
-    mean_mo_fps = float(np.mean(fps_single[3:])) if len(fps_single) > 3 else float(np.mean(fps_single))
-    bars = ax2.bar(
-        ["Stereo Kamera\n(2 Stream + SGBM)", "Single Kamera\n(1 Stream Monokular)"],
-        [mean_st_fps, mean_mo_fps],
-        color=["#1b9e5a", "#2b7bba"],
-        width=0.52,
-    )
-    for bar, val in zip(bars, [mean_st_fps, mean_mo_fps]):
-        ax2.text(
-            bar.get_x() + bar.get_width() / 2.0,
-            val + max(mean_mo_fps * 0.02, 2.0),
-            f"{val:.1f} FPS",
-            ha="center",
-            va="bottom",
-            fontweight="bold",
-            fontsize=9.5,
-        )
-    ax2.set_ylim(0, max(mean_mo_fps, mean_st_fps) * 1.22)
-    ax2.set_title("Perbandingan Kecepatan Pemrosesan (FPS)", fontsize=10.5, fontweight="bold")
-    ax2.set_ylabel("Rata-rata Frames Per Second (FPS)")
-    ax2.grid(True, axis="y", alpha=0.3)
-
-    plt.tight_layout()
-    fig.savefig(chart_path)
-    plt.close(fig)
+    # FPS panel: average after the first few detector warm-up frames.
+    x0, x1 = 1050, 1546
+    cv2.rectangle(canvas, (x0, 14), (x1, 505), (255, 255, 255), -1)
+    cv2.rectangle(canvas, (x0, 14), (x1, 505), (218, 222, 228), 1)
+    label("KECEPATAN (FPS)", (x0 + 16, 43), 0.62, (32, 40, 49), 2)
+    fps_values = [
+        float(np.mean([r["stereo_fps"] for r in records][3:] or [r["stereo_fps"] for r in records])),
+        float(np.mean([r["single_fps"] for r in records][3:] or [r["single_fps"] for r in records])),
+    ]
+    bar_base, bar_top = 414, 92
+    maximum = max(max(fps_values), 1.0) * 1.25
+    for tick in range(5):
+        y = bar_base - int(round(tick * (bar_base - bar_top) / 4))
+        label(f"{maximum * tick / 4:.0f}", (x0 + 12, y + 5), 0.38, (105, 111, 120))
+        cv2.line(canvas, (x0 + 48, y), (x1 - 18, y), (229, 232, 236), 1, cv2.LINE_AA)
+    for idx, (name, value, color) in enumerate(zip(("Stereo", "Monokular"), fps_values, colors[:2])):
+        bx = x0 + 120 + idx * 190
+        bh = int(round(value * (bar_base - bar_top) / maximum))
+        cv2.rectangle(canvas, (bx, bar_base - bh), (bx + 92, bar_base), color, -1)
+        label(f"{value:.1f}", (bx + 22, bar_base - bh - 12), 0.52, color, 2)
+        label(name, (bx + 8, bar_base + 26), 0.44, (75, 82, 91))
+    if not cv2.imwrite(str(chart_path), canvas):
+        raise OSError(f"Gagal menyimpan grafik ke {chart_path}")
 
 
 def main() -> None:
@@ -166,8 +186,10 @@ def main() -> None:
     stereo_engine = StereoDepthEngine(calib, matcher_type=args.matcher)
     mono_engine = MonocularDepthEstimator(calib, ref_object_width_cm=args.ref_width_cm)
 
-    stereo_detector = ClassicalSceneDetector(color_preset=args.color)
-    mono_detector = ClassicalSceneDetector(color_preset=args.color)
+    # Automatic person/object detection is enabled for both image pipelines.
+    # Optional ROI arguments and [O]/[M] controls remain manual overrides.
+    stereo_detector = AutoROIDetector(color_preset=args.color)
+    mono_detector = AutoROIDetector(color_preset=args.color)
 
     if bg_path is not None and bg_path.exists():
         bg_raw = cv2.imread(str(bg_path))
@@ -196,16 +218,24 @@ def main() -> None:
     if not args.headless:
         print(
             "Kontrol Komparasi:\n"
-            "  [O] Pilih kotak Objek   [M] Pilih kotak Mahasiswa   [B] Rekam BG\n"
+            "  Deteksi otomatis aktif; [O]/[M] ROI manual opsional   [B] Rekam BG\n"
             "  [C] Mulai/Stop Rekam Analisis (CSV + Grafik + Snapshot)   [R] Reset ROI   [Q] Keluar"
         )
 
     frame_idx = 0
+    observed_loop_count = stream.loop_count
     try:
         while True:
             ok, raw_l, raw_r = stream.read()
             if not ok or raw_l is None or raw_r is None:
                 break
+            if stream.loop_count != observed_loop_count:
+                stereo_detector.reset_auto_state()
+                mono_detector.reset_auto_state()
+                person_head_depth_samples.clear()
+                held_object_depth_samples.clear()
+                observed_loop_count = stream.loop_count
+                print(f"[LOOP] Video diulang; deteksi stereo/monokular diakuisisi ulang (putaran {observed_loop_count}).")
 
             t_st0 = time.perf_counter()
             rect_l, rect_r = stereo_engine.rectify_pair(raw_l, raw_r)
@@ -223,6 +253,10 @@ def main() -> None:
             st_person = (
                 stereo_engine.measure_entity(st_person_ent, disp_px, gray_l, gray_r)
                 if st_person_ent is not None
+                and (
+                    stereo_detector.person_confident
+                    or (stereo_detector.person_roi_tracker.manual_mode and stereo_detector.person_roi_tracker.active)
+                )
                 and not stereo_detector.person_roi_tracker.partial_target
                 and (not stereo_detector.person_roi_tracker.manual_mode or stereo_detector.person_roi_tracker.active)
                 else None
@@ -239,7 +273,10 @@ def main() -> None:
                 held_object_depth_samples,
                 track_person_depth=(
                     st_person is not None
-                    and stereo_detector.person_roi_tracker.active
+                    and (
+                        stereo_detector.person_confident
+                        or (stereo_detector.person_roi_tracker.manual_mode and stereo_detector.person_roi_tracker.active)
+                    )
                     and not stereo_detector.person_roi_tracker.partial_target
                 ),
                 manual_object=stereo_detector.obj_roi_tracker.manual_mode,
@@ -265,7 +302,15 @@ def main() -> None:
                     mono_o_roi = mono_engine.map_rectified_roi(tuple(args.object_roi), R_rect, P_rect)
                     mono_detector.set_manual_object_roi(undist_l, mono_o_roi)
             mo_person_ent, mo_obj_ent, _ = mono_detector.detect(undist_l)
-            mo_person = mono_engine.measure_person(mo_person_ent) if mo_person_ent is not None else None
+            mo_person_valid = (
+                mo_person_ent is not None
+                and (
+                    mono_detector.person_confident
+                    or (mono_detector.person_roi_tracker.manual_mode and mono_detector.person_roi_tracker.active)
+                )
+                and not mono_detector.person_roi_tracker.partial_target
+            )
+            mo_person = mono_engine.measure_person(mo_person_ent) if mo_person_valid else None
             mo_obj = mono_engine.measure_object(mo_obj_ent) if mo_obj_ent is not None else None
             tracking_coverage["stereo_person"] += st_person_ent is not None
             tracking_coverage["stereo_object"] += st_obj_ent is not None
@@ -425,8 +470,8 @@ def main() -> None:
                     cv2.imwrite(str(snapshot_path), board)
                     print(f"[STOP ANALISIS] Terkumpul {len(records)} frame bersih. Tekan [Q] untuk menulis CSV & grafik.")
             elif key == ord("r"):
-                stereo_detector.reset_manual_rois()
-                mono_detector.reset_manual_rois()
+                stereo_detector.reset_auto_state()
+                mono_detector.reset_auto_state()
                 person_head_depth_samples.clear()
                 held_object_depth_samples.clear()
             elif key == ord("s"):

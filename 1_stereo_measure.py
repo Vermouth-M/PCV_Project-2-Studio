@@ -9,11 +9,11 @@ import numpy as np
 
 from core.calibration_io import load_stereo_calibration
 from core.camera_stream import FPSMeter, StereoVideoStream, parse_source
-from core.detector import ClassicalSceneDetector, HSV_OBJECT_PRESETS
+from core.detector import HSV_OBJECT_PRESETS
+from core.auto_roi import AutoROIDetector
 from core.hud_renderer import (
     draw_entity_measurement,
     draw_entity_tracking_status,
-    draw_label_box,
     draw_pair_distance,
     draw_ruler_segment,
     draw_telemetry_cards,
@@ -44,18 +44,6 @@ def main() -> None:
     parser.add_argument("--left", default="0", help="Indeks kamera atau path video kiri")
     parser.add_argument("--right", default="1", help="Indeks kamera atau path video kanan")
     parser.add_argument("--sbs", default=None, help="Indeks/file video stereo side-by-side tunggal")
-    parser.add_argument(
-        "--auto-detect", action="store_true",
-        help="Lewati pemilihan ROI awal pada mode video dan gunakan deteksi otomatis",
-    )
-    parser.add_argument(
-        "--person-roi", nargs=4, type=int, metavar=("X", "Y", "W", "H"),
-        help="Kunci ROI mahasiswa dari frame awal (koordinat frame kiri rectified)",
-    )
-    parser.add_argument(
-        "--object-roi", nargs=4, type=int, metavar=("X", "Y", "W", "H"),
-        help="Kunci ROI objek dari frame awal (koordinat frame kiri rectified)",
-    )
     parser.add_argument("--bg-left", default=None, help="Path foto background kosong kamera kiri (opsional)")
     parser.add_argument("--calib", type=Path, default=Path("data/stereo_params.npz"), help="File parameter kalibrasi")
     parser.add_argument("--color", choices=list(HSV_OBJECT_PRESETS.keys()), default="hijau", help="Preset warna objek")
@@ -98,7 +86,7 @@ def main() -> None:
         raise RuntimeError("Stream stereo gagal dibuka. Cek argumen --left dan --right.")
 
     engine = StereoDepthEngine(calib, matcher_type=args.matcher, max_distance_cm=args.max_distance_cm)
-    detector = ClassicalSceneDetector(color_preset=args.color)
+    detector = AutoROIDetector(color_preset=args.color)
     fps_meter = FPSMeter()
 
     if bg_left_path is not None and bg_left_path.exists():
@@ -108,30 +96,6 @@ def main() -> None:
             detector.set_background(bg_rect)
 
     pending_pair = None
-    if args.mode == "video" and not args.headless and not args.auto_detect and (args.person_roi is None or args.object_roi is None):
-        ok, first_l, first_r = stream.read()
-        if not ok or first_l is None or first_r is None:
-            raise RuntimeError("Video tidak memiliki frame awal yang bisa dipilih sebagai ROI.")
-        first_rect_l, _ = engine.rectify_pair(first_l, first_r)
-        if args.person_roi is None:
-            print("Pilih target pada frame pertama. Tekan ENTER untuk konfirmasi atau C untuk membatalkan.")
-            person_roi = cv2.selectROI("Pilih ROI Mahasiswa Awal", first_rect_l, fromCenter=False)
-            cv2.destroyWindow("Pilih ROI Mahasiswa Awal")
-            if person_roi[2] > 10 and person_roi[3] > 10:
-                detector.set_manual_person_roi(first_rect_l, tuple(int(v) for v in person_roi))
-                print(f"[TRACKER] Mahasiswa dikunci dengan {detector.person_roi_tracker.backend}.")
-            else:
-                print("[WARN] ROI mahasiswa dibatalkan; deteksi otomatis dipakai untuk mahasiswa.")
-
-        if args.object_roi is None:
-            object_roi = cv2.selectROI("Pilih ROI Objek Awal", first_rect_l, fromCenter=False)
-            cv2.destroyWindow("Pilih ROI Objek Awal")
-            if object_roi[2] > 10 and object_roi[3] > 10:
-                detector.set_manual_object_roi(first_rect_l, tuple(int(v) for v in object_roi))
-                print(f"[TRACKER] Objek dikunci dengan {detector.obj_roi_tracker.backend}.")
-            else:
-                print("[WARN] ROI objek dibatalkan; deteksi otomatis dipakai untuk objek.")
-        pending_pair = (first_l, first_r)
 
     ruler_pts: List[Tuple[int, int]] = []
     last_recorded_ruler: Tuple[Tuple[int, int], Tuple[int, int]] | None = None
@@ -189,13 +153,13 @@ def main() -> None:
         print(
             "Kontrol Interaktif:\n"
             "  [B] Rekam background kosong   [K] Klik objek untuk kalibrasi warna HSV\n"
-            "  [O] Pilih kotak ROI Objek     [M] Pilih kotak ROI Mahasiswa\n"
-            "  [L] Ukur manual 3D (klik 2 titik) [R] Reset ROI & mistar\n"
-            "  Jika tracking hilang: tekan [M]/[O] untuk pilih ulang target.\n"
+            "  Deteksi otomatis mahasiswa dan objek berjalan tanpa ROI manual.\n"
+            "  [L] Ukur manual 3D (klik 2 titik) [R] Reset deteksi & mistar\n"
             "  [G] Ganti SGBM / BM   [S] Simpan screenshot   [Q] Keluar"
         )
 
     frame_count = 0
+    observed_loop_count = stream.loop_count
     saved_snapshot = False
     try:
         while True:
@@ -208,14 +172,16 @@ def main() -> None:
                 ok, raw_l, raw_r = stream.read()
             if not ok or raw_l is None or raw_r is None:
                 break
+            if stream.loop_count != observed_loop_count:
+                detector.reset_auto_state()
+                person_head_depth_samples.clear()
+                held_object_depth_samples.clear()
+                last_valid_measurements.clear()
+                observed_loop_count = stream.loop_count
+                print(f"[LOOP] Klip mulai ulang; asosiasi deteksi dan sampel kedalaman direset (putaran {observed_loop_count}).")
 
             rect_l, rect_r = engine.rectify_pair(raw_l, raw_r)
             latest_rect_left = rect_l
-            if frame_count == 0:
-                if args.person_roi is not None and not detector.person_roi_tracker.manual_mode:
-                    detector.set_manual_person_roi(rect_l, tuple(args.person_roi))
-                if args.object_roi is not None and not detector.obj_roi_tracker.manual_mode:
-                    detector.set_manual_object_roi(rect_l, tuple(args.object_roi))
             disp_px = engine.compute_disparity(rect_l, rect_r)
             gray_l = cv2.cvtColor(rect_l, cv2.COLOR_BGR2GRAY)
             gray_r = cv2.cvtColor(rect_r, cv2.COLOR_BGR2GRAY)
@@ -228,8 +194,8 @@ def main() -> None:
             person_meas = (
                 engine.measure_entity(person_ent, disp_px, gray_l, gray_r)
                 if person_ent is not None
+                and detector.person_confident
                 and not detector.person_roi_tracker.partial_target
-                and (not detector.person_roi_tracker.manual_mode or detector.person_roi_tracker.active)
                 else None
             )
             obj_meas = (
@@ -245,16 +211,16 @@ def main() -> None:
                 held_object_depth_samples,
                 track_person_depth=(
                     person_meas is not None
-                    and detector.person_roi_tracker.active
+                    and detector.person_confident
                     and not detector.person_roi_tracker.partial_target
                 ),
-                manual_object=detector.obj_roi_tracker.manual_mode,
+                manual_object=True,
                 focal_px=calib.focal_px,
                 baseline_cm=calib.baseline_cm,
             )
             if (
                 person_ent is not None
-                and detector.person_roi_tracker.active
+                and detector.person_confident
                 and not detector.person_roi_tracker.partial_target
             ):
                 person_pixel_boxes.append(person_ent.bbox)
@@ -292,16 +258,10 @@ def main() -> None:
             elif person_ent is not None:
                 status = (
                     "SEBAGIAN DI LUAR FRAME" if detector.person_roi_tracker.partial_target
-                    else "TRACKING HILANG - TEKAN M" if (detector.person_roi_tracker.manual_mode and not detector.person_roi_tracker.active)
-                    else "TERLACAK | DISPARITAS TIDAK VALID"
+                    else "TERDETEKSI | DISPARITAS TIDAK VALID"
                 )
                 draw_entity_tracking_status(
                     vis_left, person_ent, (255, 175, 45), status, occupied_rects=occupied_rects
-                )
-            elif detector.person_roi_tracker.manual_mode:
-                draw_label_box(
-                    vis_left, ["MAHASISWA | TRACKING HILANG - TEKAN M"], (12, 54),
-                    (0, 165, 255), font_scale=0.42, occupied_rects=occupied_rects
                 )
             if obj_meas is not None:
                 draw_entity_measurement(
@@ -312,11 +272,6 @@ def main() -> None:
                 draw_entity_tracking_status(
                     vis_left, obj_ent, (75, 240, 95), "TERLACAK | DISPARITAS TIDAK VALID",
                     occupied_rects=occupied_rects
-                )
-            elif detector.obj_roi_tracker.manual_mode:
-                draw_label_box(
-                    vis_left, ["OBJEK | TRACKING HILANG - TEKAN O"], (12, 82),
-                    (0, 165, 255), font_scale=0.42, occupied_rects=occupied_rects
                 )
             draw_pair_distance(vis_left, person_meas, obj_meas, pair_dist_cm, occupied_rects=occupied_rects)
 
@@ -336,7 +291,7 @@ def main() -> None:
                     "Status: menunggu disparity valid",
                 ]
             else:
-                mhs_lines = ["Belum ada pengukuran valid", "Tekan [M] untuk pilih ROI mahasiswa"]
+                mhs_lines = ["Menunggu deteksi otomatis", "Pastikan orang terlihat di frame"]
 
             if obj_meas is not None:
                 obj_lines = [
@@ -352,7 +307,7 @@ def main() -> None:
                     "Status: menunggu disparity valid",
                 ]
             else:
-                obj_lines = ["Belum ada pengukuran valid", "Tekan [O] ROI atau [K] pilih warna"]
+                obj_lines = ["Menunggu objek terdeteksi", "Atur warna lewat [K] bila perlu"]
 
             pair_str = (
                 f"Jarak 3D Mhs <-> Objek: {pair_dist_cm:.1f} cm"
@@ -367,7 +322,7 @@ def main() -> None:
             rel_lines = [
                 pair_str,
                 ruler_str,
-                "[B] BG  [K] HSV  [M/O] ROI  [G] Matcher  [S] Save",
+                "[B] BG  [K] HSV  [G] Matcher  [S] Save",
             ]
 
             if manual_measure_active:
@@ -406,7 +361,7 @@ def main() -> None:
                 f"{engine.matcher_type.upper()} | f={calib.focal_px:.0f}px | "
                 f"B={calib.baseline_cm:.2f}cm | Frame {frame_count + 1}"
             )
-            draw_top_bar(top_row, "STEREO VISION 3D", fps_val, ms_val, info)
+            draw_top_bar(top_row, "STEREO AUTO ROI", fps_val, ms_val, info)
             telemetry = draw_telemetry_cards(
                 top_row.shape[1],
                 [
@@ -449,24 +404,12 @@ def main() -> None:
                 manual_measure_active = True
                 pick_hsv_next_click = False
                 print("[INFO] Ukur manual: klik dua titik pada permukaan yang sama di panel kiri.")
-            elif key == ord("o"):
-                roi = cv2.selectROI("Pilih Kotak Objek (ENTER untuk konfirmasi)", rect_l, fromCenter=False)
-                cv2.destroyWindow("Pilih Kotak Objek (ENTER untuk konfirmasi)")
-                if roi[2] > 10 and roi[3] > 10:
-                    detector.set_manual_object_roi(rect_l, roi)
-                    print(f"[TRACKER] Objek dikunci dengan {detector.obj_roi_tracker.backend}.")
-            elif key == ord("m"):
-                roi = cv2.selectROI("Pilih Kotak Mahasiswa (ENTER untuk konfirmasi)", rect_l, fromCenter=False)
-                cv2.destroyWindow("Pilih Kotak Mahasiswa (ENTER untuk konfirmasi)")
-                if roi[2] > 10 and roi[3] > 10:
-                    detector.set_manual_person_roi(rect_l, roi)
-                    print(f"[TRACKER] Mahasiswa dikunci dengan {detector.person_roi_tracker.backend}.")
             elif key == ord("r"):
                 detector.reset_manual_rois()
                 ruler_pts.clear()
                 manual_measure_active = False
                 last_valid_measurements.clear()
-                print("[RESET] Pelacak ROI manual dan mistar 3D direset.")
+                print("[RESET] Asosiasi deteksi otomatis dan mistar 3D direset.")
             elif key == ord("g"):
                 new_m = engine.toggle_matcher()
                 print(f"[MATCHER] Beralih ke algoritma {new_m}")
@@ -546,11 +489,7 @@ def main() -> None:
         "object_to_person_3d_distance_cm": stats(pair_distance_samples),
         "manual_3d_measurements": manual_records,
         "person_height_reference": person_height_reference,
-        "object_dimensions_method": (
-            "sisi pendek/panjang minAreaRect pada mask warna; kedalaman objek dibatasi ke median kedalaman kepala jika objek terukur lebih jauh"
-            if detector.obj_roi_tracker.manual_mode and detector.obj_roi_tracker.color_model is not None
-            else "bbox piksel dan disparity objek"
-        ),
+        "object_dimensions_method": "kontur HSV otomatis; warna dipelajari dari item di dekat wajah target, ukuran memakai minAreaRect, kedalaman dikoreksi relatif terhadap kepala",
         "ground_truth_evaluation": evaluation,
     }
     args.summary_out.parent.mkdir(parents=True, exist_ok=True)
@@ -577,8 +516,7 @@ def main() -> None:
             f"Z median {person_height_reference['reference_depth_z_cm']:.2f} cm "
             f"(CV {person_height_reference['reference_depth_cv_pct']:.1f}%)."
         )
-    if detector.obj_roi_tracker.manual_mode and detector.obj_roi_tracker.color_model is not None:
-        print("Ukuran objek memakai sisi pendek/panjang kontur warna; disparity objek yang lebih jauh dibatasi oleh kedalaman kepala.")
+    print("Deteksi orang memakai wajah Haar dan siluet; warna objek dipelajari otomatis dari benda yang dipegang.")
     for idx, record in enumerate(manual_records, start=1):
         print(f"  #{idx}: {record['length_cm']:.2f} cm")
     if any(evaluation.values()):

@@ -45,6 +45,7 @@ class StereoVideoStream:
         self.width = width
         self.height = height
         self.loop_video = loop_video
+        self.loop_count = 0
         self.sbs_mode = sbs_src is not None
         self.left_src = left_src
         self.right_src = right_src
@@ -83,6 +84,8 @@ class StereoVideoStream:
                 if self.is_file and self.loop_video:
                     self.cap_sbs.set(cv2.CAP_PROP_POS_FRAMES, 0)
                     ok, frame = self.cap_sbs.read()
+                    if ok and frame is not None:
+                        self.loop_count += 1
                 if not ok or frame is None:
                     return False, None, None
             h, w = frame.shape[:2]
@@ -100,6 +103,8 @@ class StereoVideoStream:
                 self.cap_right.set(cv2.CAP_PROP_POS_FRAMES, 0)
                 ok_l = self.cap_left.grab()
                 ok_r = self.cap_right.grab()
+                if ok_l and ok_r:
+                    self.loop_count += 1
             if not (ok_l and ok_r):
                 return False, None, None
 

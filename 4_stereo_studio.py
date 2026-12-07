@@ -12,7 +12,8 @@ import numpy as np
 
 from core.calibration_io import load_stereo_calibration
 from core.camera_stream import FPSMeter, StereoVideoStream, parse_source
-from core.detector import ClassicalSceneDetector, HSV_OBJECT_PRESETS, TrackedEntity
+from core.detector import HSV_OBJECT_PRESETS, TrackedEntity
+from core.auto_roi import AutoROIDetector
 from core.hud_renderer import draw_entity_measurement, draw_entity_tracking_status
 from core.measurement_policy import apply_held_object_references
 from core.stereo_depth import Measurement3D, StereoDepthEngine
@@ -191,8 +192,8 @@ def compose_dashboard(
     elif obj_ent is not None:
         draw_text(board, "OBJECT  |  TRACKED (DISPARITY INVALID)", (30, 688), 0.40, ACCENT_CYAN)
     else:
-        draw_text(board, "OBJECT  |  PICK HSV [K] OR SELECT ROI [O]", (30, 688), 0.40, MUTED_TEXT_COLOR)
-    draw_text(board, "B  BACKGROUND   K  PICK COLOR   O  OBJECT ROI   M  PERSON ROI",
+        draw_text(board, "OBJECT  |  WAITING FOR AUTOMATIC DETECTION", (30, 688), 0.40, MUTED_TEXT_COLOR)
+    draw_text(board, "B  BACKGROUND   K  PICK COLOR   AUTO PERSON / OBJECT",
              (30, 722), 0.34, PRIMARY_TEXT_COLOR)
     draw_text(board, "G  MATCHER   R  RESET   S  SAVE FRAME   Q  QUIT", (30, 746), 0.34, MUTED_TEXT_COLOR)
 
@@ -206,7 +207,7 @@ def compose_dashboard(
     else:
         draw_text(board, "CLICK TWO PIXELS IN THE LEFT FRAME", (684, 665), 0.36, PRIMARY_TEXT_COLOR)
     draw_text(board, "THIRD CLICK STARTS A NEW MEASUREMENT", (684, 700), 0.32, MUTED_TEXT_COLOR)
-    draw_text(board, "R CLEARS THE RULER AND ROI TRACKERS", (684, 727), 0.32, MUTED_TEXT_COLOR)
+    draw_text(board, "R CLEARS THE RULER AND DETECTION TRACKS", (684, 727), 0.32, MUTED_TEXT_COLOR)
 
     draw_panel(board, (1100, bottom_y, 284, bottom_h), "Rig profile", "CALIBRATION")
     draw_text(board, f"{stereo_engine.calib.image_size[0]} x {stereo_engine.calib.image_size[1]} PX",
@@ -233,8 +234,6 @@ class StudioConfig:
     matcher_name: str
     color_preset: str
     output_directory: Path
-    person_roi: Optional[Tuple[int, int, int, int]] = None
-    object_roi: Optional[Tuple[int, int, int, int]] = None
     headless: bool = False
     max_frames: int = 90
 
@@ -263,8 +262,6 @@ def parse_config() -> StudioConfig:
     parser.add_argument("--matcher", choices=["sgbm", "bm"], default="sgbm")
     parser.add_argument("--color", choices=list(HSV_OBJECT_PRESETS), default="hijau")
     parser.add_argument("--out-dir", type=Path, default=Path("results"))
-    parser.add_argument("--person-roi", nargs=4, type=int, metavar=("X", "Y", "W", "H"))
-    parser.add_argument("--object-roi", nargs=4, type=int, metavar=("X", "Y", "W", "H"))
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--max-frames", type=int, default=90)
     parsed = parser.parse_args()
@@ -278,8 +275,6 @@ def parse_config() -> StudioConfig:
         matcher_name=parsed.matcher,
         color_preset=parsed.color,
         output_directory=parsed.out_dir,
-        person_roi=tuple(parsed.person_roi) if parsed.person_roi else None,
-        object_roi=tuple(parsed.object_roi) if parsed.object_roi else None,
         headless=parsed.headless,
         max_frames=parsed.max_frames,
     )
@@ -327,11 +322,12 @@ class StereoDepthStudio:
             loop_video=not config.headless,
         )
         self.frame_index = 0
+        self._observed_loop_count = self.video_stream.loop_count
         if not self.video_stream.is_opened():
             raise RuntimeError("Could not open stereo input. Check --left/--right or --sbs.")
 
         self.depth_engine = StereoDepthEngine(self.calibration, matcher_type=config.matcher_name)
-        self.scene_detector = ClassicalSceneDetector(color_preset=config.color_preset)
+        self.scene_detector = AutoROIDetector(color_preset=config.color_preset)
         self._load_background(background_path)
 
     def _load_background(self, background_path: Optional[Path]) -> None:
@@ -407,15 +403,16 @@ class StereoDepthStudio:
         got_pair, raw_left_frame, raw_right_frame = self.video_stream.read()
         if not got_pair or raw_left_frame is None or raw_right_frame is None:
             return None
+        if self.video_stream.loop_count != self._observed_loop_count:
+            self.scene_detector.reset_auto_state()
+            self.person_head_depth_samples.clear()
+            self.held_object_depth_samples.clear()
+            self._observed_loop_count = self.video_stream.loop_count
+            self.state.status_message = "VIDEO RESTARTED; TRACKING RESET"
 
         rectified_left, rectified_right = self.depth_engine.rectify_pair(
             raw_left_frame, raw_right_frame
         )
-        if self.frame_index == 0:
-            if self.config.person_roi is not None:
-                self.scene_detector.set_manual_person_roi(rectified_left, self.config.person_roi)
-            if self.config.object_roi is not None:
-                self.scene_detector.set_manual_object_roi(rectified_left, self.config.object_roi)
         self.frame_index += 1
         disparity_map = self.depth_engine.compute_disparity(rectified_left, rectified_right)
         gray_left = cv2.cvtColor(rectified_left, cv2.COLOR_BGR2GRAY)
@@ -425,8 +422,8 @@ class StereoDepthStudio:
         person_measurement = (
             self.depth_engine.measure_entity(person_entity, disparity_map, gray_left, gray_right)
             if person_entity is not None
+            and self.scene_detector.person_confident
             and not self.scene_detector.person_roi_tracker.partial_target
-            and (not self.scene_detector.person_roi_tracker.manual_mode or self.scene_detector.person_roi_tracker.active)
             else None
         )
         object_measurement = (
@@ -440,10 +437,10 @@ class StereoDepthStudio:
             self.held_object_depth_samples,
             track_person_depth=(
                 person_measurement is not None
-                and self.scene_detector.person_roi_tracker.active
+                and self.scene_detector.person_confident
                 and not self.scene_detector.person_roi_tracker.partial_target
             ),
-            manual_object=self.scene_detector.obj_roi_tracker.manual_mode,
+            manual_object=True,
             focal_px=self.calibration.focal_px,
             baseline_cm=self.calibration.baseline_cm,
         )
@@ -511,22 +508,6 @@ class StereoDepthStudio:
             self.state.pending_snapshot_path = None
         return dashboard
 
-    def _select_roi(self, frame: np.ndarray, select_object: bool) -> None:
-        entity_label = "OBJECT" if select_object else "PERSON"
-        selection_window = f"Select {entity_label.lower()} ROI"
-        roi = cv2.selectROI(selection_window, frame, False, False)
-        cv2.destroyWindow(selection_window)
-        if roi[2] <= 0 or roi[3] <= 0:
-            self.state.status_message = f"{entity_label} ROI CANCELLED"
-            return
-
-        roi_bounds = tuple(map(int, roi))
-        if select_object:
-            self.scene_detector.set_manual_object_roi(frame, roi_bounds)
-        else:
-            self.scene_detector.set_manual_person_roi(frame, roi_bounds)
-        self.state.status_message = f"{entity_label} ROI TRACKING"
-
     def _handle_key(self, key_code: int) -> bool:
         state = self.state
         latest_frame = state.latest_left_frame
@@ -540,17 +521,15 @@ class StereoDepthStudio:
         elif key_code == ord("k"):
             state.waiting_for_color_click = True
             state.status_message = "CLICK OBJECT TO PICK COLOR"
-        elif key_code in (ord("o"), ord("m")) and latest_frame is not None:
-            self._select_roi(latest_frame, select_object=(key_code == ord("o")))
         elif key_code == ord("r"):
-            self.scene_detector.reset_manual_rois()
+            self.scene_detector.reset_auto_state()
             self.person_head_depth_samples.clear()
             self.held_object_depth_samples.clear()
             state.ruler_points_px.clear()
             state.ruler_points_xyz.clear()
             state.selected_sample = None
             state.waiting_for_color_click = False
-            state.status_message = "RULER AND ROI RESET"
+            state.status_message = "RULER AND DETECTION RESET"
         elif key_code == ord("s"):
             self.config.output_directory.mkdir(parents=True, exist_ok=True)
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
