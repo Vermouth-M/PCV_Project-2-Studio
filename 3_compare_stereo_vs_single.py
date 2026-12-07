@@ -10,7 +10,7 @@ import numpy as np
 
 from core.calibration_io import load_stereo_calibration
 from core.camera_stream import FPSMeter, StereoVideoStream, parse_source
-from core.detector import HSV_OBJECT_PRESETS
+from core.detector import ClassicalSceneDetector, HSV_OBJECT_PRESETS
 from core.auto_roi import AutoROIDetector
 from core.hud_renderer import (
     draw_entity_measurement,
@@ -31,16 +31,16 @@ def save_comparison_chart(records: List[Dict[str, Any]], chart_path: Path, has_g
     chart_path.parent.mkdir(parents=True, exist_ok=True)
     canvas = np.full((520, 1560, 3), (248, 249, 251), dtype=np.uint8)
     panels = [
-        ("JARAK OBJEK Z (cm)", "stereo_z_obj_cm", "single_z_obj_cm", "gt_z_obj_cm", "Jarak"),
-        ("TINGGI OBJEK (cm)", "stereo_h_obj_cm", "single_h_obj_cm", "gt_h_obj_cm", "Tinggi"),
+        ("JARAK OBJEK Z (cm)", "manual_z_obj_cm", "stereo_z_obj_cm", "single_z_obj_cm", "gt_z_obj_cm"),
+        ("TINGGI OBJEK (cm)", "manual_h_obj_cm", "stereo_h_obj_cm", "single_h_obj_cm", "gt_h_obj_cm"),
     ]
-    colors = [(80, 155, 45), (20, 105, 220), (35, 35, 35)]
+    colors = [(65, 145, 225), (80, 155, 45), (20, 105, 220), (35, 35, 35)]
     font = cv2.FONT_HERSHEY_SIMPLEX
 
     def label(text: str, point: tuple[int, int], scale: float = 0.48, color=(45, 50, 58), thickness: int = 1) -> None:
         cv2.putText(canvas, text, point, font, scale, color, thickness, cv2.LINE_AA)
 
-    for panel_index, (title, key_st, key_mo, key_gt, axis_name) in enumerate(panels):
+    for panel_index, (title, key_manual, key_auto, key_mono, key_gt) in enumerate(panels):
         x0 = 14 + panel_index * 518
         x1 = x0 + 506
         cv2.rectangle(canvas, (x0, 14), (x1, 505), (255, 255, 255), -1)
@@ -48,10 +48,18 @@ def save_comparison_chart(records: List[Dict[str, Any]], chart_path: Path, has_g
         label(title, (x0 + 16, 43), 0.62, (32, 40, 49), 2)
         plot = (x0 + 54, 74, x1 - 18, 414)
         px0, py0, px1, py1 = plot
-        values = [np.asarray([r[key_st] for r in records], dtype=np.float64),
-                  np.asarray([r[key_mo] for r in records], dtype=np.float64)]
-        names = ["Stereo", "Monokular"]
-        plot_colors = colors[:2]
+        series_specs = [
+            ("Manual ROI", key_manual, colors[0]),
+            ("Auto Stereo", key_auto, colors[1]),
+            ("Mono", key_mono, colors[2]),
+        ]
+        values, names, plot_colors = [], [], []
+        for name, key, color in series_specs:
+            series = np.asarray([r.get(key, np.nan) for r in records], dtype=np.float64)
+            if np.isfinite(series).any():
+                values.append(series)
+                names.append(name)
+                plot_colors.append(color)
         if has_gt and all(key_gt in r for r in records):
             values.append(np.asarray([r[key_gt] for r in records], dtype=np.float64))
             names.append("Meteran / GT")
@@ -87,7 +95,7 @@ def save_comparison_chart(records: List[Dict[str, Any]], chart_path: Path, has_g
         label("Frame video", (px0 + 135, py1 + 25), 0.4, (90, 98, 108))
         legend_y = 464
         for j, (name, color) in enumerate(zip(names, plot_colors)):
-            lx = x0 + 24 + j * 155
+            lx = x0 + 8 + j * 122
             cv2.line(canvas, (lx, legend_y - 5), (lx + 25, legend_y - 5), color, 3, cv2.LINE_AA)
             label(name, (lx + 32, legend_y), 0.39, (75, 82, 91))
 
@@ -97,8 +105,8 @@ def save_comparison_chart(records: List[Dict[str, Any]], chart_path: Path, has_g
     cv2.rectangle(canvas, (x0, 14), (x1, 505), (218, 222, 228), 1)
     label("KECEPATAN (FPS)", (x0 + 16, 43), 0.62, (32, 40, 49), 2)
     fps_values = [
-        float(np.mean([r["stereo_fps"] for r in records][3:] or [r["stereo_fps"] for r in records])),
-        float(np.mean([r["single_fps"] for r in records][3:] or [r["single_fps"] for r in records])),
+        float(np.mean([r[key] for r in records][3:] or [r[key] for r in records]))
+        for key in ("manual_fps", "stereo_fps", "single_fps")
     ]
     bar_base, bar_top = 414, 92
     maximum = max(max(fps_values), 1.0) * 1.25
@@ -106,11 +114,11 @@ def save_comparison_chart(records: List[Dict[str, Any]], chart_path: Path, has_g
         y = bar_base - int(round(tick * (bar_base - bar_top) / 4))
         label(f"{maximum * tick / 4:.0f}", (x0 + 12, y + 5), 0.38, (105, 111, 120))
         cv2.line(canvas, (x0 + 48, y), (x1 - 18, y), (229, 232, 236), 1, cv2.LINE_AA)
-    for idx, (name, value, color) in enumerate(zip(("Stereo", "Monokular"), fps_values, colors[:2])):
-        bx = x0 + 120 + idx * 190
+    for idx, (name, value, color) in enumerate(zip(("Manual", "Auto", "Mono"), fps_values, colors[:3])):
+        bx = x0 + 75 + idx * 135
         bh = int(round(value * (bar_base - bar_top) / maximum))
-        cv2.rectangle(canvas, (bx, bar_base - bh), (bx + 92, bar_base), color, -1)
-        label(f"{value:.1f}", (bx + 22, bar_base - bh - 12), 0.52, color, 2)
+        cv2.rectangle(canvas, (bx, bar_base - bh), (bx + 74, bar_base), color, -1)
+        label(f"{value:.1f}", (bx + 10, bar_base - bh - 12), 0.48, color, 2)
         label(name, (bx + 8, bar_base + 26), 0.44, (75, 82, 91))
     if not cv2.imwrite(str(chart_path), canvas):
         raise OSError(f"Gagal menyimpan grafik ke {chart_path}")
@@ -118,7 +126,7 @@ def save_comparison_chart(records: List[Dict[str, Any]], chart_path: Path, has_g
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="3. Komparasi Langsung Stereo Kamera vs Single Kamera (Akurasi & FPS)."
+        description="3. Perbandingan Manual ROI vs Auto Stereo vs Mono (ukuran objek dan FPS)."
     )
     parser.add_argument("--mode", choices=["live", "video", "synthetic"], default="synthetic", help="Sumber uji")
     parser.add_argument("--left", default="0", help="Indeks kamera atau video kiri")
@@ -135,19 +143,24 @@ def main() -> None:
     parser.add_argument("--gt-dist-cm", type=float, default=None, help="Jarak meteran asli objek (opsional)")
     parser.add_argument("--gt-height-cm", type=float, default=None, help="Tinggi meteran asli objek (opsional)")
     parser.add_argument(
-        "--person-roi", nargs=4, type=int, metavar=("X", "Y", "W", "H"),
-        help="Kunci ROI mahasiswa dari frame awal (koordinat frame kiri rectified)",
+        "--person-roi", "--manual-person-roi", dest="person_roi", nargs=4, type=int,
+        metavar=("X", "Y", "W", "H"),
+        help="ROI orang untuk pembanding Manual (koordinat frame rectified)",
     )
     parser.add_argument(
-        "--object-roi", nargs=4, type=int, metavar=("X", "Y", "W", "H"),
-        help="Kunci ROI objek dari frame awal (koordinat frame kiri rectified)",
+        "--object-roi", "--manual-object-roi", dest="object_roi", nargs=4, type=int,
+        metavar=("X", "Y", "W", "H"),
+        help="ROI objek untuk pembanding Manual (koordinat frame rectified)",
     )
     parser.add_argument("--color", choices=list(HSV_OBJECT_PRESETS.keys()), default="hijau", help="Preset warna objek")
     parser.add_argument("--matcher", choices=["sgbm", "bm"], default="sgbm", help="Algoritma disparitas stereo")
     parser.add_argument("--headless", action="store_true", help="Jalankan evaluasi otomatis tanpa jendela GUI")
     parser.add_argument("--max-frames", type=int, default=90, help="Jumlah frame evaluasi")
+    parser.add_argument("--display-width", type=int, default=1600, help="Lebar maksimum dashboard tiga metode")
     parser.add_argument("--out-dir", type=Path, default=Path("results"), help="Folder keluaran grafik dan CSV")
     args = parser.parse_args()
+    if args.headless and (args.person_roi is None or args.object_roi is None):
+        parser.error("mode --headless untuk perbandingan Manual/Auto/Mono memerlukan --person-roi dan --object-roi.")
 
     calib = load_stereo_calibration(args.calib)
     gt_frames_map: Dict[int, Dict[str, float]] = {}
@@ -186,30 +199,41 @@ def main() -> None:
     stereo_engine = StereoDepthEngine(calib, matcher_type=args.matcher)
     mono_engine = MonocularDepthEstimator(calib, ref_object_width_cm=args.ref_width_cm)
 
-    # Automatic person/object detection is enabled for both image pipelines.
-    # Optional ROI arguments and [O]/[M] controls remain manual overrides.
+    # Three independent pipelines: manually initialized stereo tracker,
+    # automatic stereo detector, and automatic mono detector.
+    manual_detector = ClassicalSceneDetector(color_preset=args.color)
     stereo_detector = AutoROIDetector(color_preset=args.color)
     mono_detector = AutoROIDetector(color_preset=args.color)
 
     if bg_path is not None and bg_path.exists():
         bg_raw = cv2.imread(str(bg_path))
         if bg_raw is not None:
+            manual_detector.set_background(cv2.remap(bg_raw, calib.map1x, calib.map1y, cv2.INTER_LINEAR))
             stereo_detector.set_background(cv2.remap(bg_raw, calib.map1x, calib.map1y, cv2.INTER_LINEAR))
             mono_detector.set_background(mono_engine.undistort(bg_raw))
 
+    manual_fps = FPSMeter()
     stereo_fps = FPSMeter()
     mono_fps = FPSMeter()
     records: List[Dict[str, Any]] = []
     measurement_coverage = {
+        "manual_person": 0, "manual_object": 0,
         "stereo_person": 0, "stereo_object": 0,
         "mono_person": 0, "mono_object": 0,
     }
     tracking_coverage = {
+        "manual_person": 0, "manual_object": 0,
         "stereo_person": 0, "stereo_object": 0,
         "mono_person": 0, "mono_object": 0,
     }
     person_head_depth_samples: List[float] = []
     held_object_depth_samples: List[float] = []
+    manual_person_depth_samples: List[float] = []
+    manual_object_depth_samples: List[float] = []
+    manual_person_roi = tuple(args.person_roi) if args.person_roi is not None else None
+    manual_object_roi = tuple(args.object_roi) if args.object_roi is not None else None
+    manual_ready = False
+    manual_loop_reacquire = False
     args.out_dir.mkdir(parents=True, exist_ok=True)
     snapshot_path = args.out_dir / "3_stereo_vs_single_frame.png"
     # Pada mode live, perekaman data analisis hanya aktif saat pengguna menekan [C] setelah kotak ROI siap.
@@ -218,7 +242,8 @@ def main() -> None:
     if not args.headless:
         print(
             "Kontrol Komparasi:\n"
-            "  Deteksi otomatis aktif; [O]/[M] ROI manual opsional   [B] Rekam BG\n"
+            "  Pilih ROI manual saat mulai; Auto dan Mono langsung mendeteksi otomatis.\n"
+            "  [O] Pilih ulang ROI objek manual   [M] Pilih ulang ROI mahasiswa   [B] Rekam BG\n"
             "  [C] Mulai/Stop Rekam Analisis (CSV + Grafik + Snapshot)   [R] Reset ROI   [Q] Keluar"
         )
 
@@ -230,11 +255,15 @@ def main() -> None:
             if not ok or raw_l is None or raw_r is None:
                 break
             if stream.loop_count != observed_loop_count:
+                manual_detector.reset_manual_rois()
                 stereo_detector.reset_auto_state()
                 mono_detector.reset_auto_state()
+                manual_person_depth_samples.clear()
+                manual_object_depth_samples.clear()
                 person_head_depth_samples.clear()
                 held_object_depth_samples.clear()
                 observed_loop_count = stream.loop_count
+                manual_loop_reacquire = True
                 print(f"[LOOP] Video diulang; deteksi stereo/monokular diakuisisi ulang (putaran {observed_loop_count}).")
 
             t_st0 = time.perf_counter()
@@ -242,13 +271,58 @@ def main() -> None:
             disp_px = stereo_engine.compute_disparity(rect_l, rect_r)
             gray_l = cv2.cvtColor(rect_l, cv2.COLOR_BGR2GRAY)
             gray_r = cv2.cvtColor(rect_r, cv2.COLOR_BGR2GRAY)
-            if frame_idx == 0:
-                if args.person_roi is not None:
-                    roi = tuple(args.person_roi)
-                    stereo_detector.set_manual_person_roi(rect_l, roi)
-                if args.object_roi is not None:
-                    roi = tuple(args.object_roi)
-                    stereo_detector.set_manual_object_roi(rect_l, roi)
+            if frame_idx == 0 or manual_loop_reacquire:
+                if manual_person_roi is None and not args.headless:
+                    print("Pilih ROI mahasiswa untuk pembanding Manual.")
+                    chosen = cv2.selectROI("MANUAL: Pilih ROI Mahasiswa", rect_l, fromCenter=False)
+                    cv2.destroyWindow("MANUAL: Pilih ROI Mahasiswa")
+                    if chosen[2] > 10 and chosen[3] > 10:
+                        manual_person_roi = tuple(int(v) for v in chosen)
+                if manual_object_roi is None and not args.headless:
+                    print("Pilih ROI objek untuk pembanding Manual.")
+                    chosen = cv2.selectROI("MANUAL: Pilih ROI Objek", rect_l, fromCenter=False)
+                    cv2.destroyWindow("MANUAL: Pilih ROI Objek")
+                    if chosen[2] > 10 and chosen[3] > 10:
+                        manual_object_roi = tuple(int(v) for v in chosen)
+                if manual_person_roi is not None:
+                    manual_detector.set_manual_person_roi(rect_l, manual_person_roi)
+                if manual_object_roi is not None:
+                    manual_detector.set_manual_object_roi(rect_l, manual_object_roi)
+                manual_ready = manual_person_roi is not None and manual_object_roi is not None
+                manual_loop_reacquire = False
+
+            t_manual0 = time.perf_counter()
+            manual_person_ent, manual_obj_ent, _ = manual_detector.detect(rect_l)
+            manual_active = (
+                manual_ready
+                and manual_detector.person_roi_tracker.manual_mode
+                and manual_detector.obj_roi_tracker.manual_mode
+            )
+            manual_person = (
+                stereo_engine.measure_entity(manual_person_ent, disp_px, gray_l, gray_r)
+                if manual_active and manual_person_ent is not None
+                and manual_detector.person_roi_tracker.active
+                and not manual_detector.person_roi_tracker.partial_target
+                else None
+            )
+            manual_obj = (
+                stereo_engine.measure_entity(manual_obj_ent, disp_px, gray_l, gray_r)
+                if manual_active and manual_obj_ent is not None
+                and manual_detector.obj_roi_tracker.active
+                else None
+            )
+            manual_person, manual_obj = apply_held_object_references(
+                manual_person,
+                manual_obj,
+                manual_person_depth_samples,
+                manual_object_depth_samples,
+                track_person_depth=manual_person is not None,
+                manual_object=manual_active,
+                focal_px=calib.focal_px,
+                baseline_cm=calib.baseline_cm,
+            )
+            manual_dt = time.perf_counter() - t_manual0
+            manual_fps_val, manual_ms_val = manual_fps.update_from_duration(manual_dt)
             st_person_ent, st_obj_ent, _ = stereo_detector.detect(rect_l)
             st_person = (
                 stereo_engine.measure_entity(st_person_ent, disp_px, gray_l, gray_r)
@@ -293,14 +367,6 @@ def main() -> None:
 
             t_mo0 = time.perf_counter()
             undist_l = mono_engine.undistort(raw_l)
-            if frame_idx == 0:
-                R_rect, P_rect = stereo_engine.active_rectification_matrices()
-                if args.person_roi is not None:
-                    mono_p_roi = mono_engine.map_rectified_roi(tuple(args.person_roi), R_rect, P_rect)
-                    mono_detector.set_manual_person_roi(undist_l, mono_p_roi)
-                if args.object_roi is not None:
-                    mono_o_roi = mono_engine.map_rectified_roi(tuple(args.object_roi), R_rect, P_rect)
-                    mono_detector.set_manual_object_roi(undist_l, mono_o_roi)
             mo_person_ent, mo_obj_ent, _ = mono_detector.detect(undist_l)
             mo_person_valid = (
                 mo_person_ent is not None
@@ -312,10 +378,14 @@ def main() -> None:
             )
             mo_person = mono_engine.measure_person(mo_person_ent) if mo_person_valid else None
             mo_obj = mono_engine.measure_object(mo_obj_ent) if mo_obj_ent is not None else None
+            tracking_coverage["manual_person"] += manual_person_ent is not None and manual_active
+            tracking_coverage["manual_object"] += manual_obj_ent is not None and manual_active
             tracking_coverage["stereo_person"] += st_person_ent is not None
             tracking_coverage["stereo_object"] += st_obj_ent is not None
             tracking_coverage["mono_person"] += mo_person_ent is not None
             tracking_coverage["mono_object"] += mo_obj_ent is not None
+            measurement_coverage["manual_person"] += manual_person is not None
+            measurement_coverage["manual_object"] += manual_obj is not None
             measurement_coverage["stereo_person"] += st_person is not None
             measurement_coverage["stereo_object"] += st_obj is not None
             measurement_coverage["mono_person"] += mo_person is not None
@@ -328,7 +398,26 @@ def main() -> None:
             mo_dt = time.perf_counter() - t_mo0
             mo_fps_val, mo_ms_val = mono_fps.update_from_duration(mo_dt)
 
-            # Render berdampingan: Stereo Kamera (kiri) vs Single Kamera (kanan).
+            # Render three independent measurement methods.
+            vis_manual = rect_l.copy()
+            occ_manual = []
+            if manual_person is not None:
+                draw_entity_measurement(vis_manual, manual_person, (255, 175, 45), is_stereo=True, compact=True, occupied_rects=occ_manual)
+            elif manual_person_ent is not None and manual_active:
+                draw_entity_tracking_status(vis_manual, manual_person_ent, (255, 175, 45), "MANUAL | DISPARITAS TIDAK VALID", occupied_rects=occ_manual)
+            if manual_obj is not None:
+                draw_entity_measurement(vis_manual, manual_obj, (75, 240, 95), is_stereo=True, compact=True, occupied_rects=occ_manual)
+            elif manual_obj_ent is not None and manual_active:
+                draw_entity_tracking_status(vis_manual, manual_obj_ent, (75, 240, 95), "MANUAL | DISPARITAS TIDAK VALID", occupied_rects=occ_manual)
+            if not manual_ready:
+                draw_label_box(vis_manual, ["MANUAL ROI BELUM DIATUR"], (12, 54), (0, 165, 255), occupied_rects=occ_manual)
+            draw_pair_distance(vis_manual, manual_person, manual_obj,
+                               stereo_engine.euclidean_distance_cm(manual_person, manual_obj)
+                               if manual_person is not None and manual_obj is not None else None,
+                               occupied_rects=occ_manual)
+            draw_top_bar(vis_manual, "STEREO MANUAL ROI", manual_fps_val, manual_ms_val,
+                         f"B={calib.baseline_cm:.1f}cm")
+
             vis_st = rect_l.copy()
             occ_st = []
             if st_person is not None:
@@ -346,7 +435,7 @@ def main() -> None:
                 draw_label_box(vis_st, ["OBJEK | TRACKING HILANG"], (12, 82), (0, 165, 255), font_scale=0.42, occupied_rects=occ_st)
             draw_pair_distance(vis_st, st_person, st_obj, st_pair_dist, occupied_rects=occ_st)
             rec_tag = f"REC({len(records)})" if recording_analysis else "STANDBY [C]:Rekam"
-            draw_top_bar(vis_st, "STEREO KAMERA", st_fps_val, st_ms_val, f"B={calib.baseline_cm:.1f}cm | {rec_tag}")
+            draw_top_bar(vis_st, "AUTO STEREO", st_fps_val, st_ms_val, f"B={calib.baseline_cm:.1f}cm | {rec_tag}")
 
             vis_mo = undist_l.copy()
             occ_mo = []
@@ -361,7 +450,7 @@ def main() -> None:
             draw_pair_distance(vis_mo, mo_person, mo_obj, mo_pair_dist, occupied_rects=occ_mo)
             draw_top_bar(
                 vis_mo,
-                "SINGLE KAMERA",
+                "MONO AUTO",
                 mo_fps_val,
                 mo_ms_val,
                 f"W_ref={mono_engine.ref_object_width_cm:.1f}cm",
@@ -371,17 +460,25 @@ def main() -> None:
             gt_z = gt_info["z_obj_cm"] if gt_info else args.gt_dist_cm
             gt_h = gt_info["h_obj_cm"] if gt_info else args.gt_height_cm
 
-            if st_obj is not None and mo_obj is not None:
+            if manual_obj is not None and st_obj is not None and mo_obj is not None:
                 row: Dict[str, Any] = {
                     "frame": len(records),
+                    "manual_z_obj_cm": round(manual_obj.distance_z_cm, 3),
+                    "manual_w_obj_cm": round(manual_obj.width_cm, 3),
+                    "manual_h_obj_cm": round(manual_obj.height_cm, 3),
                     "stereo_z_obj_cm": round(st_obj.distance_z_cm, 3),
+                    "auto_z_obj_cm": round(st_obj.distance_z_cm, 3),
                     "single_z_obj_cm": round(mo_obj.distance_z_cm, 3),
                     "stereo_w_obj_cm": round(st_obj.width_cm, 3),
                     "single_w_obj_cm": round(mo_obj.width_cm, 3),
                     "stereo_h_obj_cm": round(st_obj.height_cm, 3),
                     "single_h_obj_cm": round(mo_obj.height_cm, 3),
+                    "manual_dist_obj_mhs_cm": round(
+                        stereo_engine.euclidean_distance_cm(manual_person, manual_obj), 3
+                    ) if manual_person is not None else 0.0,
                     "stereo_dist_obj_mhs_cm": round(st_pair_dist, 3) if st_pair_dist is not None else 0.0,
                     "single_dist_obj_mhs_cm": round(mo_pair_dist, 3) if mo_pair_dist is not None else 0.0,
+                    "manual_fps": round(manual_fps_val, 2),
                     "stereo_fps": round(st_fps_val, 2),
                     "single_fps": round(mo_fps_val, 2),
                 }
@@ -389,8 +486,15 @@ def main() -> None:
                     err_st = abs(st_obj.distance_z_cm - gt_z)
                     err_mo = abs(mo_obj.distance_z_cm - gt_z)
                     row["gt_z_obj_cm"] = round(gt_z, 3)
+                    row["manual_abs_err_z_cm"] = round(abs(manual_obj.distance_z_cm - gt_z), 3)
                     row["stereo_abs_err_z_cm"] = round(err_st, 3)
                     row["single_abs_err_z_cm"] = round(err_mo, 3)
+                    draw_label_box(
+                        vis_manual,
+                        [f"GT Z: {gt_z:.1f} cm | Error Manual: {abs(manual_obj.distance_z_cm - gt_z):.2f} cm"],
+                        (12, vis_manual.shape[0] - 36),
+                        (75, 240, 95),
+                    )
                     draw_label_box(
                         vis_st,
                         [f"GT Z: {gt_z:.1f} cm | Error Stereo: {err_st:.2f} cm"],
@@ -405,27 +509,34 @@ def main() -> None:
                     )
                 if gt_h is not None:
                     row["gt_h_obj_cm"] = round(gt_h, 3)
+                    row["manual_abs_err_h_cm"] = round(abs(manual_obj.height_cm - gt_h), 3)
                     row["stereo_abs_err_h_cm"] = round(abs(st_obj.height_cm - gt_h), 3)
                     row["single_abs_err_h_cm"] = round(abs(mo_obj.height_cm - gt_h), 3)
                 if recording_analysis:
                     records.append(row)
 
+            manual_cards_lines = [
+                f"Objek: Z {manual_obj.distance_z_cm:.1f} cm | {manual_obj.width_cm:.1f}x{manual_obj.height_cm:.1f} cm" if manual_obj else "Objek: --",
+                f"Mhs: Z {manual_person.distance_z_cm:.1f} cm | T {manual_person.height_cm:.1f} cm" if manual_person else "Mhs: --",
+                "ROI diambil pengguna" if manual_ready else "Pilih ROI awal pada frame kiri",
+            ]
             st_cards_lines = [
                 f"Objek: Z {st_obj.distance_z_cm:.1f} cm | {st_obj.width_cm:.1f}x{st_obj.height_cm:.1f} cm" if st_obj else "Objek: --",
                 f"Mhs: Z {st_person.distance_z_cm:.1f} cm | T {st_person.height_cm:.1f} cm" if st_person else "Mhs: --",
-                f"Jarak 3D Mhs-Obj: {st_pair_dist:.1f} cm" if st_pair_dist is not None else "Jarak 3D Mhs-Obj: --",
+                "Deteksi otomatis stereo",
             ]
             mo_cards_lines = [
                 f"Objek: Z {mo_obj.distance_z_cm:.1f} cm | {mo_obj.width_cm:.1f}x{mo_obj.height_cm:.1f} cm" if mo_obj else "Objek: --",
                 f"Mhs: Z {mo_person.distance_z_cm:.1f} cm | T {mo_person.height_cm:.1f} cm" if mo_person else "Mhs: --",
-                "[O/M] ROI  [B] BG  [C] Rekam  [R] Reset  [S] Save",
+                "Deteksi otomatis monokular",
             ]
-            top_board = np.hstack([vis_st, vis_mo])
+            top_board = np.hstack([vis_manual, vis_st, vis_mo])
             telemetry = draw_telemetry_cards(
                 top_board.shape[1],
                 [
-                    ("RINGKASAN STEREO KAMERA", (75, 240, 95), st_cards_lines),
-                    ("RINGKASAN SINGLE KAMERA (MONOKULAR)", (65, 160, 255), mo_cards_lines),
+                    ("MANUAL ROI", (255, 175, 45), manual_cards_lines),
+                    ("AUTO STEREO", (75, 240, 95), st_cards_lines),
+                    ("MONO AUTO", (65, 160, 255), mo_cards_lines),
                 ],
                 height=96,
             )
@@ -439,27 +550,36 @@ def main() -> None:
                     break
                 continue
 
-            cv2.imshow("3. Komparasi Stereo Kamera vs Single Kamera", board)
+            if board.shape[1] > args.display_width:
+                display_board = cv2.resize(
+                    board,
+                    (args.display_width, int(round(board.shape[0] * args.display_width / board.shape[1]))),
+                    interpolation=cv2.INTER_AREA,
+                )
+            else:
+                display_board = board
+            cv2.imshow("3. Komparasi Manual ROI vs Auto vs Mono", display_board)
             key = cv2.waitKey(1) & 0xFF
             if key in (ord("q"), 27):
                 break
             if key == ord("b"):
+                manual_detector.set_background(rect_l)
                 stereo_detector.set_background(rect_l)
                 mono_detector.set_background(undist_l)
             elif key == ord("o"):
                 roi = cv2.selectROI("Pilih Kotak Objek (ENTER untuk konfirmasi)", rect_l, fromCenter=False)
                 cv2.destroyWindow("Pilih Kotak Objek (ENTER untuk konfirmasi)")
                 if roi[2] > 10 and roi[3] > 10:
-                    R_rect, P_rect = stereo_engine.active_rectification_matrices()
-                    stereo_detector.set_manual_object_roi(rect_l, roi)
-                    mono_detector.set_manual_object_roi(undist_l, mono_engine.map_rectified_roi(roi, R_rect, P_rect))
+                    manual_object_roi = tuple(int(v) for v in roi)
+                    manual_detector.set_manual_object_roi(rect_l, manual_object_roi)
+                    manual_ready = manual_person_roi is not None
             elif key == ord("m"):
                 roi = cv2.selectROI("Pilih Kotak Mahasiswa (ENTER untuk konfirmasi)", rect_l, fromCenter=False)
                 cv2.destroyWindow("Pilih Kotak Mahasiswa (ENTER untuk konfirmasi)")
                 if roi[2] > 10 and roi[3] > 10:
-                    R_rect, P_rect = stereo_engine.active_rectification_matrices()
-                    stereo_detector.set_manual_person_roi(rect_l, roi)
-                    mono_detector.set_manual_person_roi(undist_l, mono_engine.map_rectified_roi(roi, R_rect, P_rect))
+                    manual_person_roi = tuple(int(v) for v in roi)
+                    manual_detector.set_manual_person_roi(rect_l, manual_person_roi)
+                    manual_ready = manual_object_roi is not None
             elif key == ord("c"):
                 recording_analysis = not recording_analysis
                 if recording_analysis:
@@ -470,8 +590,14 @@ def main() -> None:
                     cv2.imwrite(str(snapshot_path), board)
                     print(f"[STOP ANALISIS] Terkumpul {len(records)} frame bersih. Tekan [Q] untuk menulis CSV & grafik.")
             elif key == ord("r"):
+                manual_detector.reset_manual_rois()
                 stereo_detector.reset_auto_state()
                 mono_detector.reset_auto_state()
+                manual_ready = False
+                manual_person_roi = None
+                manual_object_roi = None
+                manual_person_depth_samples.clear()
+                manual_object_depth_samples.clear()
                 person_head_depth_samples.clear()
                 held_object_depth_samples.clear()
             elif key == ord("s"):
@@ -505,17 +631,19 @@ def main() -> None:
         print(f"[OK] CSV metrik tersimpan di: {csv_path}")
         print(f"[OK] Grafik komparasi tersimpan di: {chart_path}")
         print(
-            f"[RINGKASAN FPS] Stereo Kamera: {stereo_fps.mean_fps:.1f} FPS | "
-            f"Single Kamera: {mono_fps.mean_fps:.1f} FPS"
+            f"[RINGKASAN FPS] Manual ROI: {manual_fps.mean_fps:.1f} FPS | "
+            f"Auto Stereo: {stereo_fps.mean_fps:.1f} FPS | Mono: {mono_fps.mean_fps:.1f} FPS"
         )
         if has_gt:
+            mae_z_manual = float(np.mean([r["manual_abs_err_z_cm"] for r in records]))
             mae_z_st = float(np.mean([r["stereo_abs_err_z_cm"] for r in records]))
             mae_z_mo = float(np.mean([r["single_abs_err_z_cm"] for r in records]))
+            mae_h_manual = float(np.mean([r["manual_abs_err_h_cm"] for r in records]))
             mae_h_st = float(np.mean([r["stereo_abs_err_h_cm"] for r in records]))
             mae_h_mo = float(np.mean([r["single_abs_err_h_cm"] for r in records]))
             print(
-                f"[RINGKASAN AKURASI JARAK Z] MAE Stereo: {mae_z_st:.2f} cm vs MAE Single: {mae_z_mo:.2f} cm\n"
-                f"[RINGKASAN AKURASI TINGGI H] MAE Stereo: {mae_h_st:.2f} cm vs MAE Single: {mae_h_mo:.2f} cm"
+                f"[MAE JARAK Z] Manual ROI: {mae_z_manual:.2f} cm | Auto Stereo: {mae_z_st:.2f} cm | Mono: {mae_z_mo:.2f} cm\n"
+                f"[MAE TINGGI H] Manual ROI: {mae_h_manual:.2f} cm | Auto Stereo: {mae_h_st:.2f} cm | Mono: {mae_h_mo:.2f} cm"
             )
 
 

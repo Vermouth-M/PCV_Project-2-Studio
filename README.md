@@ -88,17 +88,41 @@ Data rinci tiap frame untuk perbandingan stereo dan monokular tersedia di [compa
 Pasang pustaka Python:
 
 ```bash
-python -m pip install opencv-contrib-python numpy matplotlib
+python -m pip install opencv-contrib-python numpy
 ```
 
 Jalankan perintah dari folder proyek agar jalur relatif ke `data/` dan `results/` sesuai.
 
 ## Menjalankan program
 
+### Kode 1: stereo manual atau otomatis
+
+`1_stereo_measure.py` menjalankan deteksi otomatis. File bernama eksplisit `1_stereo_measure_auto.py` menjalankan pipeline yang sama. Untuk memilih ROI secara manual, gunakan file baru yang mengambil implementasi manual dari proyek Anda:
+
+```bash
+python 1_stereo_measure_auto.py --mode video --left data/recorded/video_left.mp4 --right data/recorded/video_right.mp4 --calib data/stereo_params.npz
+python 1_stereo_measure_manual.py --mode video --left data/recorded/video_left.mp4 --right data/recorded/video_right.mp4 --calib data/stereo_params.npz
+```
+
+Pada mode video GUI, versi manual meminta ROI mahasiswa dan objek di frame awal. Di mode live, pilih ROI dengan tombol `[M]` dan `[O]`.
+
+### Kode 3: perbandingan Manual ROI vs Auto Stereo vs Mono
+
+Jalankan tanpa `--headless` untuk memilih ROI manual di awal; kedua panel lain mendeteksi otomatis. Untuk evaluasi tanpa GUI, berikan koordinat ROI manual pada frame stereo yang sudah direktifikasi:
+
+```bash
+python 3_compare_stereo_vs_single.py --mode video --left data/recorded/video_left.mp4 --right data/recorded/video_right.mp4 --calib data/stereo_params.npz
+python 3_compare_stereo_vs_single.py --mode video --left data/recorded/video_left.mp4 --right data/recorded/video_right.mp4 --calib data/stereo_params.npz --manual-person-roi X Y W H --manual-object-roi X Y W H --headless --max-frames 326
+```
+
+Hasil kode 3 menyimpan CSV, grafik tiga metode, dan snapshot pada folder `results/`.
+
+### Demo sintetis
+
 Demo sintetis untuk membandingkan stereo dan monokular:
 
 ```bash
-python 3_compare_stereo_vs_single.py --mode synthetic --headless
+python 3_compare_stereo_vs_single.py --mode synthetic
 ```
 
 Komparasi dari kamera langsung:
@@ -110,7 +134,7 @@ python 3_compare_stereo_vs_single.py --mode live --left 0 --right 1 --calib data
 Komparasi dari video kiri dan kanan:
 
 ```bash
-python 3_compare_stereo_vs_single.py --mode video --left data/recorded/video_left.mp4 --right data/recorded/video_right.mp4 --calib data/stereo_params.npz --headless
+python 3_compare_stereo_vs_single.py --mode video --left data/recorded/video_left.mp4 --right data/recorded/video_right.mp4 --calib data/stereo_params.npz
 ```
 
 Buka studio interaktif:
