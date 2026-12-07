@@ -23,13 +23,19 @@ Gambar berikut diambil dari artefak pada folder `results/`.
 
 ### Demo pengukuran stereo
 
-![Hasil langsung kode 1 stereo measurement](results/1_stereo_measurement_live.png)
+| Mode Auto ROI | Mode Manual ROI |
+| --- | --- |
+| ![Tampilan UI terbaru pengukuran stereo auto](results/latest/1_stereo_measurement_auto_ui.jpg) | ![Tampilan UI terbaru pengukuran stereo manual](results/latest/1_stereo_measurement_manual_ui.jpg) |
+
+### Studio pengukuran stereo terbaru
+
+![Tampilan UI terbaru Stereo Depth Studio](results/latest/4_stereo_studio_snapshot.jpg)
 
 ### Perbandingan kamera stereo dan kamera tunggal
 
-![Hasil langsung kode 3, perbandingan stereo dan monokular](results/3_stereo_vs_single_live.png)
+![Tampilan UI terbaru perbandingan stereo dan monokular](results/latest/3_stereo_vs_single_frame.png)
 
-![Grafik perbandingan stereo dan monokular](results/3_comparison_chart.png)
+![Grafik perbandingan stereo dan monokular](results/latest/3_comparison_chart.png)
 
 ### Frame video yang telah direktifikasi
 
@@ -55,7 +61,7 @@ Pengukuran tambahan pada video yang sama:
 | Jarak 3D antara objek dan mahasiswa, median | 46,73 cm |
 | FPS rata-rata stereo | 7,70 |
 
-Data rinci tiap frame untuk perbandingan stereo dan monokular tersedia di [comparison_metrics.csv](results/comparison_metrics.csv). Grafik ringkasan ada di atas. Ringkasan pengukuran stereo, termasuk variasi antarframe, tersedia di [measurement_summary.json](results/measurement_summary.json). CSV dan JSON berasal dari keluaran evaluasi yang berbeda; tabel di atas menggunakan ground truth pada JSON, sedangkan grafik/CSV menyimpan hasil perbandingan per frame.
+Data rinci tiap frame untuk perbandingan stereo dan monokular tersedia di [comparison_metrics.csv](results/latest/comparison_metrics.csv). Grafik ringkasan ada di atas. Ringkasan pengukuran stereo, termasuk variasi antarframe, tersedia di [measurement_summary.json](results/measurement_summary.json). CSV dan JSON berasal dari keluaran evaluasi yang berbeda; tabel di atas menggunakan ground truth pada JSON, sedangkan grafik/CSV menyimpan hasil perbandingan per frame.
 
 ## Struktur proyek
 

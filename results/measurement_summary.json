@@ -1,6 +1,6 @@
 {
-  "source_mode": "synthetic",
-  "frames_processed": 40,
+  "source_mode": "video",
+  "frames_processed": 162,
   "matcher": "SGBM",
   "calibration": {
     "image_size_px": [
@@ -11,128 +11,128 @@
     "baseline_cm": 11.9,
     "max_distance_cm": 300.0
   },
-  "fps_mean": 13.82,
+  "fps_mean": 20.01,
   "tracking_and_coverage": {
     "MAHASISWA": {
-      "tracked_frames": 40,
-      "valid_stereo_frames": 36
+      "tracked_frames": 161,
+      "valid_stereo_frames": 160
     },
     "OBJEK": {
-      "tracked_frames": 40,
-      "valid_stereo_frames": 40
+      "tracked_frames": 161,
+      "valid_stereo_frames": 160
     }
   },
   "measurements": {
     "MAHASISWA": {
       "distance_z_cm": {
-        "samples": 36,
-        "mean": 90.86,
-        "median": 91.07,
-        "std_dev": 1.95,
-        "relative_std_pct": 2.14,
-        "min": 87.05,
-        "max": 94.24
+        "samples": 160,
+        "mean": 173.81,
+        "median": 173.67,
+        "std_dev": 1.5,
+        "relative_std_pct": 0.86,
+        "min": 170.29,
+        "max": 177.16
       },
       "width_cm": {
-        "samples": 36,
-        "mean": 53.99,
-        "median": 53.85,
-        "std_dev": 1.67,
-        "relative_std_pct": 3.1,
+        "samples": 160,
+        "mean": 55.15,
+        "median": 56.52,
+        "std_dev": 2.79,
+        "relative_std_pct": 4.94,
         "min": 49.33,
-        "max": 57.43
+        "max": 59.93
       },
       "height_cm": {
-        "samples": 36,
-        "mean": 74.66,
-        "median": 74.77,
-        "std_dev": 1.87,
-        "relative_std_pct": 2.5,
-        "min": 71.52,
-        "max": 78.11
+        "samples": 160,
+        "mean": 155.33,
+        "median": 157.98,
+        "std_dev": 7.13,
+        "relative_std_pct": 4.51,
+        "min": 140.27,
+        "max": 166.36
       },
       "depth_span_cm": {
-        "samples": 36,
-        "mean": 28.52,
-        "median": 28.52,
-        "std_dev": 1.06,
-        "relative_std_pct": 3.72,
-        "min": 26.24,
-        "max": 30.69
+        "samples": 160,
+        "mean": 10.61,
+        "median": 10.54,
+        "std_dev": 1.13,
+        "relative_std_pct": 10.7,
+        "min": 7.28,
+        "max": 14.08
       },
       "disparity_px": {
-        "samples": 36,
-        "mean": 59.67,
-        "median": 59.5,
-        "std_dev": 1.29,
-        "relative_std_pct": 2.17,
-        "min": 57.5,
-        "max": 62.25
+        "samples": 160,
+        "mean": 31.18,
+        "median": 31.2,
+        "std_dev": 0.27,
+        "relative_std_pct": 0.86,
+        "min": 30.59,
+        "max": 31.82
       }
     },
     "OBJEK": {
       "distance_z_cm": {
-        "samples": 40,
-        "mean": 94.67,
-        "median": 91.87,
-        "std_dev": 8.69,
-        "relative_std_pct": 9.46,
-        "min": 91.07,
-        "max": 123.16
+        "samples": 160,
+        "mean": 140.99,
+        "median": 141.13,
+        "std_dev": 2.24,
+        "relative_std_pct": 1.59,
+        "min": 134.15,
+        "max": 146.01
       },
       "width_cm": {
-        "samples": 40,
-        "mean": 22.05,
-        "median": 21.19,
-        "std_dev": 3.3,
-        "relative_std_pct": 15.59,
-        "min": 18.96,
-        "max": 31.55
+        "samples": 160,
+        "mean": 18.83,
+        "median": 18.68,
+        "std_dev": 0.76,
+        "relative_std_pct": 4.05,
+        "min": 17.79,
+        "max": 22.42
       },
       "height_cm": {
-        "samples": 40,
-        "mean": 31.64,
-        "median": 30.54,
-        "std_dev": 5.04,
-        "relative_std_pct": 16.5,
-        "min": 26.65,
-        "max": 45.87
+        "samples": 160,
+        "mean": 20.16,
+        "median": 20.1,
+        "std_dev": 0.69,
+        "relative_std_pct": 3.43,
+        "min": 18.84,
+        "max": 24.2
       },
       "depth_span_cm": {
-        "samples": 40,
-        "mean": 40.83,
-        "median": 40.66,
-        "std_dev": 1.94,
-        "relative_std_pct": 4.78,
-        "min": 37.12,
-        "max": 44.76
+        "samples": 160,
+        "mean": 1.89,
+        "median": 1.83,
+        "std_dev": 1.42,
+        "relative_std_pct": 77.6,
+        "min": 0.0,
+        "max": 5.85
       },
       "disparity_px": {
-        "samples": 40,
-        "mean": 57.63,
-        "median": 58.98,
-        "std_dev": 4.25,
-        "relative_std_pct": 7.2,
-        "min": 44.0,
-        "max": 59.5
+        "samples": 160,
+        "mean": 38.44,
+        "median": 38.4,
+        "std_dev": 0.63,
+        "relative_std_pct": 1.63,
+        "min": 37.11,
+        "max": 40.39
       }
     }
   },
   "object_to_person_3d_distance_cm": {
-    "samples": 36,
-    "mean": 56.25,
-    "median": 56.56,
-    "std_dev": 3.19,
-    "relative_std_pct": 5.64,
-    "min": 50.69,
-    "max": 64.01
+    "samples": 160,
+    "mean": 47.46,
+    "median": 47.88,
+    "std_dev": 2.29,
+    "relative_std_pct": 4.78,
+    "min": 42.14,
+    "max": 53.06
   },
   "manual_3d_measurements": [],
   "person_height_reference": {
     "method": "median kedalaman kepala mahasiswa (tidak ditimpa oleh kedalaman objek pegangan)",
-    "reference_depth_z_cm": 91.07,
-    "reference_depth_cv_pct": 2.14,
-    "frames": 36
+    "reference_depth_z_cm": 173.67,
+    "reference_depth_cv_pct": 0.86,
+    "frames": 160
   },
   "object_dimensions_method": "kontur HSV otomatis; warna dipelajari dari item di dekat wajah target, ukuran memakai minAreaRect, kedalaman dikoreksi relatif terhadap kepala",
   "ground_truth_evaluation": {
