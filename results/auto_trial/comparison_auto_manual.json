@@ -1,0 +1,46 @@
+{
+  "frames": 90,
+  "initial_roi": "auto detector box at frame 0, locked as simulated manual ROI",
+  "results": {
+    "auto": {
+      "person": {
+        "valid_frames": 90,
+        "median_z_width_height_cm": [
+          174.6,
+          47.37,
+          83.96
+        ],
+        "height_cv_pct": 0.69
+      },
+      "object": {
+        "valid_frames": 90,
+        "median_z_width_height_cm": [
+          131.52,
+          25.3,
+          33.56
+        ],
+        "height_cv_pct": null
+      }
+    },
+    "manual": {
+      "person": {
+        "valid_frames": 90,
+        "median_z_width_height_cm": [
+          174.6,
+          47.65,
+          84.76
+        ],
+        "height_cv_pct": 0.98
+      },
+      "object": {
+        "valid_frames": 90,
+        "median_z_width_height_cm": [
+          131.61,
+          27.46,
+          35.49
+        ],
+        "height_cv_pct": null
+      }
+    }
+  }
+}

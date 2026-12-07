@@ -627,7 +627,10 @@ class ClassicalSceneDetector:
         if obj_entity is None and valid_fg and not self.obj_roi_tracker.manual_mode:
             fallback_scores = [cv2.contourArea(c) for c in valid_fg]
             fallback_cnt = self._choose_contour(valid_fg, "OBJEK", fallback_scores, shape_hw)
-            obj_entity = self._smooth_auto_entity(self._entity_from_contour("OBJEK", fallback_cnt, shape_hw))
+            if fallback_cnt is not None:
+                obj_entity = self._smooth_auto_entity(
+                    self._entity_from_contour("OBJEK", fallback_cnt, shape_hw)
+                )
 
         debug_mask = cv2.cvtColor((fg_mask // 3), cv2.COLOR_GRAY2BGR)
         if person_entity is not None and person_entity.mask is not None:

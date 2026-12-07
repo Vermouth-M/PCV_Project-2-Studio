@@ -1,0 +1,27 @@
+{
+  "frames_processed": 326,
+  "recording": "D:\\Project\\PCV_Project-2-Studio-main\\data\\recorded\\video_left.mp4 + video_right.mp4",
+  "auto": {
+    "person_valid": 272,
+    "person_height_median_cm": 155.82,
+    "person_height_cv_pct": 9.86,
+    "object_valid": 324,
+    "object_width_median_cm": 19.49,
+    "object_height_median_cm": 21.06,
+    "mean_fps": 27.72
+  },
+  "manual_reference": {
+    "person_valid": 137,
+    "person_height_median_cm": 138.84,
+    "person_height_cv_pct": 1.17,
+    "object_valid": 326,
+    "object_width_median_cm": 17.74,
+    "object_height_median_cm": 19.03,
+    "mean_fps": 9.52
+  },
+  "reference_subject_height_cm": 160,
+  "subject_height_abs_error_cm": {
+    "auto": 4.18,
+    "manual": 21.16
+  }
+}
