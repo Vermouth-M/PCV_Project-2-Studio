@@ -1,4 +1,4 @@
-"""GUI studio for stereo depth measurement using the project's OpenCV core."""
+﻿"""GUI studio for stereo depth measurement using the project's OpenCV core."""
 
 import argparse
 import time
@@ -12,7 +12,7 @@ import numpy as np
 
 from core.calibration_io import load_stereo_calibration
 from core.camera_stream import FPSMeter, StereoVideoStream, parse_source
-from core.detector import ClassicalSceneDetector, HSV_OBJECT_PRESETS
+from core.detector import ClassicalSceneDetector, HSV_OBJECT_PRESETS, TrackedEntity
 from core.hud_renderer import draw_entity_measurement, draw_entity_tracking_status
 from core.measurement_policy import apply_held_object_references
 from core.stereo_depth import Measurement3D, StereoDepthEngine
@@ -73,6 +73,8 @@ def compose_dashboard(
     processing_time_ms: float,
     stereo_engine: StereoDepthEngine,
     detected_measurements: Tuple[Optional[Measurement3D], Optional[Measurement3D]],
+    tracked_entities: Tuple[Optional[TrackedEntity], Optional[TrackedEntity]],
+    person_partial: bool,
     selected_sample: Optional[Tuple[int, int, Optional[Tuple[float, float, float]]]],
     ruler_pixel_points: list[Tuple[int, int]],
     ruler_camera_points: list[Optional[Tuple[float, float, float]]],
@@ -100,9 +102,9 @@ def compose_dashboard(
     left_rect = (16, 72, 638, 520)
     map_rect = (666, 72, 422, 520)
     info_rect = (1100, 72, 284, 520)
-    draw_panel(board, left_rect, "01 · Left camera", "RECTIFIED")
-    draw_panel(board, map_rect, "02 · Depth field", f"{valid_match_percent:.0f}% VALID")
-    draw_panel(board, info_rect, "03 · Inspector", status_text.upper())
+    draw_panel(board, left_rect, "01 - Left camera", "RECTIFIED")
+    draw_panel(board, map_rect, "02 - Depth field", f"{valid_match_percent:.0f}% VALID")
+    draw_panel(board, info_rect, "03 - Inspector", status_text.upper())
 
     image_area = (25, 115, 620, 465)
     frame_fit, scale = resize_to_fit(frame, image_area[2], image_area[3])
@@ -112,7 +114,7 @@ def compose_dashboard(
     board[iy:iy + fh, ix:ix + fw] = frame_fit
     cv2.rectangle(board, (ix, iy), (ix + fw - 1, iy + fh - 1), BORDER_COLOR, 1)
     frame_geometry = (ix, iy, fw, fh)
-    draw_text(board, f"{frame.shape[1]} × {frame.shape[0]} PX", (28, 580), 0.34, MUTED_TEXT_COLOR)
+    draw_text(board, f"{frame.shape[1]} x {frame.shape[0]} PX", (28, 580), 0.34, MUTED_TEXT_COLOR)
     draw_text(board, "CLICK IMAGE TO SAMPLE DEPTH OR SET RULER POINTS", (210, 580), 0.34, MUTED_TEXT_COLOR)
 
     map_area = (676, 115, 402, 301)
@@ -123,8 +125,11 @@ def compose_dashboard(
     board[my:my + mh, mx:mx + mw] = map_fit
     cv2.rectangle(board, (mx, my), (mx + mw - 1, my + mh - 1), BORDER_COLOR, 1)
     draw_text(board, "NEAR", (681, 438), 0.34, ACCENT_LIME)
-    cv2.rectangle(board, (726, 427), (900, 440), (60, 77, 213), -1)
-    cv2.rectangle(board, (900, 427), (1035, 440), (86, 194, 227), -1)
+    bar_w = 1035 - 726
+    grad = np.linspace(255, 0, bar_w, dtype=np.uint8)[None, :]
+    grad_rgb = cv2.applyColorMap(np.repeat(grad, 13, axis=0), cv2.COLORMAP_TURBO)
+    board[427:440, 726:1035] = grad_rgb
+    cv2.rectangle(board, (726, 427), (1035, 440), BORDER_COLOR, 1)
     draw_text(board, "FAR", (1040, 438), 0.34, ACCENT_CYAN)
     cv2.line(board, (678, 453), (1076, 453), BORDER_COLOR, 1)
     draw_text(board, f"ENGINE  {matcher_name.upper()} + TEMPLATE FALLBACK", (680, 476), 0.36, MUTED_TEXT_COLOR)
@@ -136,10 +141,10 @@ def compose_dashboard(
     draw_text(board, "SEGMENTATION", (946, 585), 0.3, MUTED_TEXT_COLOR)
 
     sx, sy, xyz = selected_sample if selected_sample else (None, None, None)
-    depth = f"{xyz[2]:.1f}" if xyz is not None else "—"
+    depth = f"{xyz[2]:.1f}" if xyz is not None else "--"
     draw_metric(board, 1116, 126, "Axial depth", depth, "CM", ACCENT_LIME)
     if xyz is None:
-        coord_text = ("X  —", "Y  —", "Z  —")
+        coord_text = ("X  --", "Y  --", "Z  --")
     else:
         coord_text = (f"X  {xyz[0]:.1f}", f"Y  {xyz[1]:.1f}", f"Z  {xyz[2]:.1f}")
     for idx, value in enumerate(coord_text):
@@ -154,33 +159,39 @@ def compose_dashboard(
     cv2.line(board, (1116, 257), (1368, 257), BORDER_COLOR, 1)
 
     person, obj = detected_measurements
-    draw_metric(board, 1116, 279, "Object distance", f"{obj.distance_z_cm:.1f}" if obj else "—", "CM", ACCENT_CYAN)
-    draw_metric(board, 1116, 348, "Person distance", f"{person.distance_z_cm:.1f}" if person else "—", "CM", ACCENT_AMBER)
+    draw_metric(board, 1116, 279, "Object distance", f"{obj.distance_z_cm:.1f}" if obj else "--", "CM", ACCENT_CYAN)
+    draw_metric(board, 1116, 348, "Person distance", f"{person.distance_z_cm:.1f}" if person else "--", "CM", ACCENT_AMBER)
     cv2.line(board, (1116, 419), (1368, 419), BORDER_COLOR, 1)
     if person and obj:
         pair_dist = StereoDepthEngine.euclidean_distance_cm(person, obj)
-        draw_text(board, "OBJECT ↔ PERSON", (1116, 444), 0.34, MUTED_TEXT_COLOR)
+        draw_text(board, "OBJECT <-> PERSON", (1116, 444), 0.34, MUTED_TEXT_COLOR)
         draw_text(board, f"{pair_dist:.1f} CM", (1116, 474), 0.6, ACCENT_LIME, 2)
     else:
-        draw_text(board, "OBJECT ↔ PERSON", (1116, 444), 0.34, MUTED_TEXT_COLOR)
+        draw_text(board, "OBJECT <-> PERSON", (1116, 444), 0.34, MUTED_TEXT_COLOR)
         draw_text(board, "WAITING FOR BOTH", (1116, 474), 0.36, MUTED_TEXT_COLOR)
     cv2.line(board, (1116, 493), (1368, 493), BORDER_COLOR, 1)
     cv2.circle(board, (1121, 520), 4, ACCENT_LIME if valid_match_percent > 10 else ACCENT_AMBER, -1)
     draw_text(board, "MATCH QUALITY", (1134, 524), 0.34, MUTED_TEXT_COLOR)
     draw_text(board, f"{valid_match_percent:.1f}%", (1116, 557), 0.48, PRIMARY_TEXT_COLOR, 1)
 
+    person_ent, obj_ent = tracked_entities
     bottom_y, bottom_h = 609, 156
     draw_panel(board, (16, bottom_y, 638, bottom_h), "Live detections", "CLASSICAL VISION")
     if person:
-        draw_text(board, f"PERSON  Z {person.distance_z_cm:.1f} CM  ·  H {person.height_cm:.1f} CM  ·  W {person.width_cm:.1f} CM",
+        draw_text(board, f"PERSON  Z {person.distance_z_cm:.1f} CM  |  H {person.height_cm:.1f} CM  |  W {person.width_cm:.1f} CM",
                  (30, 660), 0.40, ACCENT_AMBER)
+    elif person_ent is not None:
+        p_stat = "TRACKED (PARTIAL OUT OF FRAME)" if person_partial else "TRACKED (DISPARITY INVALID)"
+        draw_text(board, f"PERSON  |  {p_stat}", (30, 660), 0.40, ACCENT_AMBER)
     else:
-        draw_text(board, "PERSON  ·  NO SILHOUETTE DETECTED", (30, 660), 0.40, MUTED_TEXT_COLOR)
+        draw_text(board, "PERSON  |  NO SILHOUETTE DETECTED", (30, 660), 0.40, MUTED_TEXT_COLOR)
     if obj:
-        draw_text(board, f"OBJECT  Z {obj.distance_z_cm:.1f} CM  ·  H {obj.height_cm:.1f} CM  ·  W {obj.width_cm:.1f} CM",
+        draw_text(board, f"OBJECT  Z {obj.distance_z_cm:.1f} CM  |  H {obj.height_cm:.1f} CM  |  W {obj.width_cm:.1f} CM",
                  (30, 688), 0.40, ACCENT_CYAN)
+    elif obj_ent is not None:
+        draw_text(board, "OBJECT  |  TRACKED (DISPARITY INVALID)", (30, 688), 0.40, ACCENT_CYAN)
     else:
-        draw_text(board, "OBJECT  ·  PICK HSV [K] OR SELECT ROI [O]", (30, 688), 0.40, MUTED_TEXT_COLOR)
+        draw_text(board, "OBJECT  |  PICK HSV [K] OR SELECT ROI [O]", (30, 688), 0.40, MUTED_TEXT_COLOR)
     draw_text(board, "B  BACKGROUND   K  PICK COLOR   O  OBJECT ROI   M  PERSON ROI",
              (30, 722), 0.34, PRIMARY_TEXT_COLOR)
     draw_text(board, "G  MATCHER   R  RESET   S  SAVE FRAME   Q  QUIT", (30, 746), 0.34, MUTED_TEXT_COLOR)
@@ -191,14 +202,14 @@ def compose_dashboard(
         draw_text(board, f"{distance:.2f} CM", (684, 663), 0.72, ACCENT_LIME, 2)
         draw_text(board, "EUCLIDEAN DISTANCE IN CAMERA SPACE", (684, 691), 0.34, MUTED_TEXT_COLOR)
     elif len(ruler_pixel_points) == 1:
-        draw_text(board, "POINT A LOCKED · CLICK POINT B", (684, 665), 0.38, ACCENT_CYAN)
+        draw_text(board, "POINT A LOCKED - CLICK POINT B", (684, 665), 0.38, ACCENT_CYAN)
     else:
         draw_text(board, "CLICK TWO PIXELS IN THE LEFT FRAME", (684, 665), 0.36, PRIMARY_TEXT_COLOR)
     draw_text(board, "THIRD CLICK STARTS A NEW MEASUREMENT", (684, 700), 0.32, MUTED_TEXT_COLOR)
     draw_text(board, "R CLEARS THE RULER AND ROI TRACKERS", (684, 727), 0.32, MUTED_TEXT_COLOR)
 
     draw_panel(board, (1100, bottom_y, 284, bottom_h), "Rig profile", "CALIBRATION")
-    draw_text(board, f"{stereo_engine.calib.image_size[0]} × {stereo_engine.calib.image_size[1]} PX",
+    draw_text(board, f"{stereo_engine.calib.image_size[0]} x {stereo_engine.calib.image_size[1]} PX",
              (1116, 662), 0.47, PRIMARY_TEXT_COLOR)
     draw_text(board, f"BASELINE  {stereo_engine.calib.baseline_cm:.3f} CM", (1116, 690), 0.36, ACCENT_CYAN)
     draw_text(board, f"STEREO RMS  {stereo_engine.calib.rms_stereo:.3f} PX", (1116, 716), 0.36, MUTED_TEXT_COLOR)
@@ -222,6 +233,10 @@ class StudioConfig:
     matcher_name: str
     color_preset: str
     output_directory: Path
+    person_roi: Optional[Tuple[int, int, int, int]] = None
+    object_roi: Optional[Tuple[int, int, int, int]] = None
+    headless: bool = False
+    max_frames: int = 90
 
 
 @dataclass
@@ -248,6 +263,10 @@ def parse_config() -> StudioConfig:
     parser.add_argument("--matcher", choices=["sgbm", "bm"], default="sgbm")
     parser.add_argument("--color", choices=list(HSV_OBJECT_PRESETS), default="hijau")
     parser.add_argument("--out-dir", type=Path, default=Path("results"))
+    parser.add_argument("--person-roi", nargs=4, type=int, metavar=("X", "Y", "W", "H"))
+    parser.add_argument("--object-roi", nargs=4, type=int, metavar=("X", "Y", "W", "H"))
+    parser.add_argument("--headless", action="store_true")
+    parser.add_argument("--max-frames", type=int, default=90)
     parsed = parser.parse_args()
     return StudioConfig(
         mode=parsed.mode,
@@ -259,6 +278,10 @@ def parse_config() -> StudioConfig:
         matcher_name=parsed.matcher,
         color_preset=parsed.color,
         output_directory=parsed.out_dir,
+        person_roi=tuple(parsed.person_roi) if parsed.person_roi else None,
+        object_roi=tuple(parsed.object_roi) if parsed.object_roi else None,
+        headless=parsed.headless,
+        max_frames=parsed.max_frames,
     )
 
 
@@ -301,8 +324,9 @@ class StereoDepthStudio:
             sbs_src=side_by_side_source,
             width=self.calibration.image_size[0],
             height=self.calibration.image_size[1],
-            loop_video=True,
+            loop_video=not config.headless,
         )
+        self.frame_index = 0
         if not self.video_stream.is_opened():
             raise RuntimeError("Could not open stereo input. Check --left/--right or --sbs.")
 
@@ -387,6 +411,12 @@ class StereoDepthStudio:
         rectified_left, rectified_right = self.depth_engine.rectify_pair(
             raw_left_frame, raw_right_frame
         )
+        if self.frame_index == 0:
+            if self.config.person_roi is not None:
+                self.scene_detector.set_manual_person_roi(rectified_left, self.config.person_roi)
+            if self.config.object_roi is not None:
+                self.scene_detector.set_manual_object_roi(rectified_left, self.config.object_roi)
+        self.frame_index += 1
         disparity_map = self.depth_engine.compute_disparity(rectified_left, rectified_right)
         gray_left = cv2.cvtColor(rectified_left, cv2.COLOR_BGR2GRAY)
         gray_right = cv2.cvtColor(rectified_right, cv2.COLOR_BGR2GRAY)
@@ -419,20 +449,34 @@ class StereoDepthStudio:
         )
 
         annotated_left = rectified_left.copy()
+        occ_left = []
         if person_measurement is not None:
-            draw_entity_measurement(annotated_left, person_measurement, ACCENT_AMBER, is_stereo=True)
+            draw_entity_measurement(
+                annotated_left, person_measurement, ACCENT_AMBER,
+                is_stereo=True, compact=True, occupied_rects=occ_left, min_y=8,
+            )
         elif person_entity is not None:
-            status = "SEBAGIAN DI LUAR FRAME" if self.scene_detector.person_roi_tracker.partial_target else "DISPARITAS TIDAK VALID"
-            draw_entity_tracking_status(annotated_left, person_entity, ACCENT_AMBER, status)
+            status = "SEBAGIAN DI LUAR FRAME" if self.scene_detector.person_roi_tracker.partial_target else "TERLACAK | DISPARITAS TIDAK VALID"
+            draw_entity_tracking_status(
+                annotated_left, person_entity, ACCENT_AMBER, status,
+                occupied_rects=occ_left, min_y=8,
+            )
         if object_measurement is not None:
-            draw_entity_measurement(annotated_left, object_measurement, ACCENT_CYAN, is_stereo=True)
+            draw_entity_measurement(
+                annotated_left, object_measurement, ACCENT_CYAN,
+                is_stereo=True, compact=True, occupied_rects=occ_left, min_y=8,
+            )
         elif object_entity is not None:
-            draw_entity_tracking_status(annotated_left, object_entity, ACCENT_CYAN)
+            draw_entity_tracking_status(
+                annotated_left, object_entity, ACCENT_CYAN,
+                "TERLACAK | DISPARITAS TIDAK VALID", occupied_rects=occ_left, min_y=8,
+            )
         self._draw_ruler(annotated_left)
 
+        signed_disp = disparity_map * (self.depth_engine.disparity_sign or 1)
         valid_match_percent = (
             100.0 * float(np.count_nonzero(
-                disparity_map * (self.depth_engine.disparity_sign or 1) > 1.5
+                (signed_disp > 1.5) & (signed_disp < float(self.depth_engine.num_disparities) - 1.0)
             )) / max(disparity_map.size, 1)
         )
         elapsed_seconds = time.perf_counter() - frame_started_at
@@ -449,6 +493,8 @@ class StereoDepthStudio:
             frame_time_ms,
             self.depth_engine,
             (person_measurement, object_measurement),
+            (person_entity, object_entity),
+            self.scene_detector.person_roi_tracker.partial_target,
             self.state.selected_sample,
             self.state.ruler_points_px,
             self.state.ruler_points_xyz,
@@ -514,6 +560,20 @@ class StereoDepthStudio:
         return True
 
     def run(self) -> None:
+        if self.config.headless:
+            self.config.output_directory.mkdir(parents=True, exist_ok=True)
+            saved = False
+            try:
+                while self.frame_index < self.config.max_frames:
+                    dashboard = self._process_frame()
+                    if dashboard is None:
+                        break
+                    if self.frame_index == min(60, self.config.max_frames) and not saved:
+                        cv2.imwrite(str(self.config.output_directory / "4_stereo_studio_snapshot.png"), dashboard)
+                        saved = True
+            finally:
+                self.video_stream.release()
+            return
         cv2.namedWindow(WINDOW_TITLE, cv2.WINDOW_NORMAL)
         cv2.resizeWindow(WINDOW_TITLE, CANVAS_WIDTH, CANVAS_HEIGHT)
         cv2.setMouseCallback(WINDOW_TITLE, self._on_mouse_click)

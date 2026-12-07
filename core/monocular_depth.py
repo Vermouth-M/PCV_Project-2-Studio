@@ -36,6 +36,28 @@ class MonocularDepthEstimator:
     def undistort(self, raw_frame: np.ndarray) -> np.ndarray:
         return cv2.remap(raw_frame, self.map_x, self.map_y, cv2.INTER_LINEAR)
 
+    def map_rectified_roi(
+        self,
+        roi: Tuple[int, int, int, int],
+        R_rect: np.ndarray,
+        P_rect: np.ndarray,
+    ) -> Tuple[int, int, int, int]:
+        """Map an (x, y, w, h) ROI from rectified left coordinates to monocular undistorted coordinates."""
+        x, y, w, h = roi
+        corners = np.array(
+            [[x, y, 1.0], [x + w, y, 1.0], [x + w, y + h, 1.0], [x, y + h, 1.0]],
+            dtype=np.float64,
+        ).T
+        H_mat = self.new_K @ R_rect.T @ np.linalg.inv(P_rect[:3, :3])
+        mapped = H_mat @ corners
+        mapped /= mapped[2:3, :]
+        W, H = self.image_size
+        mx0 = int(np.clip(np.floor(mapped[0].min()), 0, W - 12))
+        my0 = int(np.clip(np.floor(mapped[1].min()), 0, H - 12))
+        mx1 = int(np.clip(np.ceil(mapped[0].max()), mx0 + 12, W))
+        my1 = int(np.clip(np.ceil(mapped[1].max()), my0 + 12, H))
+        return (mx0, my0, mx1 - mx0, my1 - my0)
+
     def measure_object(self, entity: TrackedEntity) -> Optional[Measurement3D]:
         x, y, w, h = entity.bbox
         if w < 6 or h < 6:

@@ -1,0 +1,137 @@
+{
+  "source_mode": "video",
+  "frames_processed": 326,
+  "matcher": "SGBM",
+  "calibration": {
+    "image_size_px": [
+      640,
+      480
+    ],
+    "focal_length_px": 455.5,
+    "baseline_cm": 11.9,
+    "max_distance_cm": 300.0
+  },
+  "fps_mean": 32.7,
+  "tracking_and_coverage": {
+    "MAHASISWA": {
+      "tracked_frames": 315,
+      "valid_stereo_frames": 290
+    },
+    "OBJEK": {
+      "tracked_frames": 326,
+      "valid_stereo_frames": 326
+    }
+  },
+  "measurements": {
+    "MAHASISWA": {
+      "distance_z_cm": {
+        "samples": 290,
+        "mean": 179.04,
+        "median": 171.03,
+        "std_dev": 26.76,
+        "relative_std_pct": 15.65,
+        "min": 139.87,
+        "max": 271.8
+      },
+      "width_cm": {
+        "samples": 290,
+        "mean": 51.16,
+        "median": 53.22,
+        "std_dev": 34.1,
+        "relative_std_pct": 64.06,
+        "min": 10.65,
+        "max": 136.27
+      },
+      "height_cm": {
+        "samples": 290,
+        "mean": 74.79,
+        "median": 60.27,
+        "std_dev": 50.83,
+        "relative_std_pct": 84.34,
+        "min": 21.98,
+        "max": 171.37
+      },
+      "depth_span_cm": {
+        "samples": 290,
+        "mean": 23.96,
+        "median": 16.19,
+        "std_dev": 24.97,
+        "relative_std_pct": 154.26,
+        "min": 6.48,
+        "max": 110.34
+      },
+      "disparity_px": {
+        "samples": 290,
+        "mean": 30.78,
+        "median": 31.68,
+        "std_dev": 3.48,
+        "relative_std_pct": 10.99,
+        "min": 19.94,
+        "max": 38.74
+      }
+    },
+    "OBJEK": {
+      "distance_z_cm": {
+        "samples": 326,
+        "mean": 147.19,
+        "median": 144.14,
+        "std_dev": 7.03,
+        "relative_std_pct": 4.88,
+        "min": 134.17,
+        "max": 158.72
+      },
+      "width_cm": {
+        "samples": 326,
+        "mean": 20.08,
+        "median": 19.7,
+        "std_dev": 1.58,
+        "relative_std_pct": 8.02,
+        "min": 18.03,
+        "max": 24.15
+      },
+      "height_cm": {
+        "samples": 326,
+        "mean": 22.17,
+        "median": 22.32,
+        "std_dev": 1.84,
+        "relative_std_pct": 8.26,
+        "min": 18.73,
+        "max": 28.1
+      },
+      "depth_span_cm": {
+        "samples": 326,
+        "mean": 3.95,
+        "median": 4.02,
+        "std_dev": 2.41,
+        "relative_std_pct": 59.88,
+        "min": 0.0,
+        "max": 8.33
+      },
+      "disparity_px": {
+        "samples": 326,
+        "mean": 36.9,
+        "median": 37.6,
+        "std_dev": 1.75,
+        "relative_std_pct": 4.66,
+        "min": 34.14,
+        "max": 40.39
+      }
+    }
+  },
+  "object_to_person_3d_distance_cm": {
+    "samples": 290,
+    "mean": 46.28,
+    "median": 45.83,
+    "std_dev": 24.15,
+    "relative_std_pct": 52.7,
+    "min": 5.51,
+    "max": 139.15
+  },
+  "manual_3d_measurements": [],
+  "person_height_reference": null,
+  "object_dimensions_method": "bbox piksel dan disparity objek",
+  "ground_truth_evaluation": {
+    "MAHASISWA": {},
+    "OBJEK": {}
+  }
+}

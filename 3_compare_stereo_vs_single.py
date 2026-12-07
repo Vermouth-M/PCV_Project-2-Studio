@@ -1,4 +1,4 @@
-import argparse
+﻿import argparse
 import csv
 import json
 import time
@@ -19,6 +19,7 @@ from core.hud_renderer import (
     draw_entity_tracking_status,
     draw_label_box,
     draw_pair_distance,
+    draw_telemetry_cards,
     draw_top_bar,
 )
 from core.measurement_policy import apply_held_object_references
@@ -181,6 +182,10 @@ def main() -> None:
         "stereo_person": 0, "stereo_object": 0,
         "mono_person": 0, "mono_object": 0,
     }
+    tracking_coverage = {
+        "stereo_person": 0, "stereo_object": 0,
+        "mono_person": 0, "mono_object": 0,
+    }
     person_head_depth_samples: List[float] = []
     held_object_depth_samples: List[float] = []
     args.out_dir.mkdir(parents=True, exist_ok=True)
@@ -252,13 +257,20 @@ def main() -> None:
             t_mo0 = time.perf_counter()
             undist_l = mono_engine.undistort(raw_l)
             if frame_idx == 0:
+                R_rect, P_rect = stereo_engine.active_rectification_matrices()
                 if args.person_roi is not None:
-                    mono_detector.set_manual_person_roi(undist_l, tuple(args.person_roi))
+                    mono_p_roi = mono_engine.map_rectified_roi(tuple(args.person_roi), R_rect, P_rect)
+                    mono_detector.set_manual_person_roi(undist_l, mono_p_roi)
                 if args.object_roi is not None:
-                    mono_detector.set_manual_object_roi(undist_l, tuple(args.object_roi))
+                    mono_o_roi = mono_engine.map_rectified_roi(tuple(args.object_roi), R_rect, P_rect)
+                    mono_detector.set_manual_object_roi(undist_l, mono_o_roi)
             mo_person_ent, mo_obj_ent, _ = mono_detector.detect(undist_l)
             mo_person = mono_engine.measure_person(mo_person_ent) if mo_person_ent is not None else None
             mo_obj = mono_engine.measure_object(mo_obj_ent) if mo_obj_ent is not None else None
+            tracking_coverage["stereo_person"] += st_person_ent is not None
+            tracking_coverage["stereo_object"] += st_obj_ent is not None
+            tracking_coverage["mono_person"] += mo_person_ent is not None
+            tracking_coverage["mono_object"] += mo_obj_ent is not None
             measurement_coverage["stereo_person"] += st_person is not None
             measurement_coverage["stereo_object"] += st_obj is not None
             measurement_coverage["mono_person"] += mo_person is not None
@@ -273,35 +285,41 @@ def main() -> None:
 
             # Render berdampingan: Stereo Kamera (kiri) vs Single Kamera (kanan).
             vis_st = rect_l.copy()
+            occ_st = []
             if st_person is not None:
-                draw_entity_measurement(vis_st, st_person, (255, 175, 45), is_stereo=True)
+                draw_entity_measurement(vis_st, st_person, (255, 175, 45), is_stereo=True, compact=True, occupied_rects=occ_st)
             elif st_person_ent is not None:
-                status = "SEBAGIAN DI LUAR FRAME" if stereo_detector.person_roi_tracker.partial_target else "DISPARITAS TIDAK VALID"
-                draw_entity_tracking_status(vis_st, st_person_ent, (255, 175, 45), status)
+                status = "SEBAGIAN DI LUAR FRAME" if stereo_detector.person_roi_tracker.partial_target else "TERLACAK | DISPARITAS TIDAK VALID"
+                draw_entity_tracking_status(vis_st, st_person_ent, (255, 175, 45), status, occupied_rects=occ_st)
             if st_obj is not None:
-                draw_entity_measurement(vis_st, st_obj, (75, 240, 95), is_stereo=True)
+                draw_entity_measurement(vis_st, st_obj, (75, 240, 95), is_stereo=True, compact=True, occupied_rects=occ_st)
             elif st_obj_ent is not None:
-                draw_entity_tracking_status(vis_st, st_obj_ent, (75, 240, 95))
+                draw_entity_tracking_status(vis_st, st_obj_ent, (75, 240, 95), "TERLACAK | DISPARITAS TIDAK VALID", occupied_rects=occ_st)
             if st_person_ent is None and stereo_detector.person_roi_tracker.manual_mode:
-                draw_label_box(vis_st, ["MAHASISWA | TRACKING HILANG"], (12, 54), (0, 165, 255), font_scale=0.42)
+                draw_label_box(vis_st, ["MAHASISWA | TRACKING HILANG"], (12, 54), (0, 165, 255), font_scale=0.42, occupied_rects=occ_st)
             if st_obj_ent is None and stereo_detector.obj_roi_tracker.manual_mode:
-                draw_label_box(vis_st, ["OBJEK | TRACKING HILANG"], (12, 76), (0, 165, 255), font_scale=0.42)
-            draw_pair_distance(vis_st, st_person, st_obj, st_pair_dist)
+                draw_label_box(vis_st, ["OBJEK | TRACKING HILANG"], (12, 82), (0, 165, 255), font_scale=0.42, occupied_rects=occ_st)
+            draw_pair_distance(vis_st, st_person, st_obj, st_pair_dist, occupied_rects=occ_st)
             rec_tag = f"REC({len(records)})" if recording_analysis else "STANDBY [C]:Rekam"
             draw_top_bar(vis_st, "STEREO KAMERA", st_fps_val, st_ms_val, f"B={calib.baseline_cm:.1f}cm | {rec_tag}")
 
             vis_mo = undist_l.copy()
+            occ_mo = []
             if mo_person is not None:
-                draw_entity_measurement(vis_mo, mo_person, (255, 175, 45), is_stereo=False)
+                draw_entity_measurement(vis_mo, mo_person, (255, 175, 45), is_stereo=False, compact=True, occupied_rects=occ_mo)
+            elif mo_person_ent is not None:
+                draw_entity_tracking_status(vis_mo, mo_person_ent, (255, 175, 45), "TERLACAK | UKURAN TIDAK VALID", occupied_rects=occ_mo)
             if mo_obj is not None:
-                draw_entity_measurement(vis_mo, mo_obj, (65, 160, 255), is_stereo=False)
-            draw_pair_distance(vis_mo, mo_person, mo_obj, mo_pair_dist)
+                draw_entity_measurement(vis_mo, mo_obj, (65, 160, 255), is_stereo=False, compact=True, occupied_rects=occ_mo)
+            elif mo_obj_ent is not None:
+                draw_entity_tracking_status(vis_mo, mo_obj_ent, (65, 160, 255), "TERLACAK | UKURAN TIDAK VALID", occupied_rects=occ_mo)
+            draw_pair_distance(vis_mo, mo_person, mo_obj, mo_pair_dist, occupied_rects=occ_mo)
             draw_top_bar(
                 vis_mo,
                 "SINGLE KAMERA",
                 mo_fps_val,
                 mo_ms_val,
-                f"W_ref={mono_engine.ref_object_width_cm:.1f}cm | [O/M]ROI [C]Rekam",
+                f"W_ref={mono_engine.ref_object_width_cm:.1f}cm",
             )
 
             gt_info = gt_frames_map.get(frame_idx % max(len(gt_frames_map), 1)) if gt_frames_map else None
@@ -347,7 +365,26 @@ def main() -> None:
                 if recording_analysis:
                     records.append(row)
 
-            board = np.hstack([vis_st, vis_mo])
+            st_cards_lines = [
+                f"Objek: Z {st_obj.distance_z_cm:.1f} cm | {st_obj.width_cm:.1f}x{st_obj.height_cm:.1f} cm" if st_obj else "Objek: --",
+                f"Mhs: Z {st_person.distance_z_cm:.1f} cm | T {st_person.height_cm:.1f} cm" if st_person else "Mhs: --",
+                f"Jarak 3D Mhs-Obj: {st_pair_dist:.1f} cm" if st_pair_dist is not None else "Jarak 3D Mhs-Obj: --",
+            ]
+            mo_cards_lines = [
+                f"Objek: Z {mo_obj.distance_z_cm:.1f} cm | {mo_obj.width_cm:.1f}x{mo_obj.height_cm:.1f} cm" if mo_obj else "Objek: --",
+                f"Mhs: Z {mo_person.distance_z_cm:.1f} cm | T {mo_person.height_cm:.1f} cm" if mo_person else "Mhs: --",
+                "[O/M] ROI  [B] BG  [C] Rekam  [R] Reset  [S] Save",
+            ]
+            top_board = np.hstack([vis_st, vis_mo])
+            telemetry = draw_telemetry_cards(
+                top_board.shape[1],
+                [
+                    ("RINGKASAN STEREO KAMERA", (75, 240, 95), st_cards_lines),
+                    ("RINGKASAN SINGLE KAMERA (MONOKULAR)", (65, 160, 255), mo_cards_lines),
+                ],
+                height=96,
+            )
+            board = np.vstack([top_board, telemetry])
             if args.headless and frame_idx == min(68, args.max_frames - 1):
                 cv2.imwrite(str(snapshot_path), board)
 
@@ -368,14 +405,16 @@ def main() -> None:
                 roi = cv2.selectROI("Pilih Kotak Objek (ENTER untuk konfirmasi)", rect_l, fromCenter=False)
                 cv2.destroyWindow("Pilih Kotak Objek (ENTER untuk konfirmasi)")
                 if roi[2] > 10 and roi[3] > 10:
+                    R_rect, P_rect = stereo_engine.active_rectification_matrices()
                     stereo_detector.set_manual_object_roi(rect_l, roi)
-                    mono_detector.set_manual_object_roi(undist_l, roi)
+                    mono_detector.set_manual_object_roi(undist_l, mono_engine.map_rectified_roi(roi, R_rect, P_rect))
             elif key == ord("m"):
                 roi = cv2.selectROI("Pilih Kotak Mahasiswa (ENTER untuk konfirmasi)", rect_l, fromCenter=False)
                 cv2.destroyWindow("Pilih Kotak Mahasiswa (ENTER untuk konfirmasi)")
                 if roi[2] > 10 and roi[3] > 10:
+                    R_rect, P_rect = stereo_engine.active_rectification_matrices()
                     stereo_detector.set_manual_person_roi(rect_l, roi)
-                    mono_detector.set_manual_person_roi(undist_l, roi)
+                    mono_detector.set_manual_person_roi(undist_l, mono_engine.map_rectified_roi(roi, R_rect, P_rect))
             elif key == ord("c"):
                 recording_analysis = not recording_analysis
                 if recording_analysis:
@@ -398,6 +437,10 @@ def main() -> None:
         if not args.headless:
             cv2.destroyAllWindows()
 
+    print(f"[CAKUPAN TRACKING] Frame={frame_idx} | " + " | ".join(
+        f"{label}: {count}/{frame_idx}"
+        for label, count in tracking_coverage.items()
+    ))
     print(f"[CAKUPAN PENGUKURAN] Frame={frame_idx} | " + " | ".join(
         f"{label}: {count}/{frame_idx}"
         for label, count in measurement_coverage.items()
