@@ -61,7 +61,9 @@ Data rinci tiap frame untuk perbandingan stereo dan monokular tersedia di [compa
 
 ```text
 .
+├── 0_stereo_calibration.py      # Kalibrasi stereo papan catur
 ├── 1_stereo_measure.py           # Demo pengukuran stereo
+├── 2_single_camera_measure.py   # Percobaan pengukuran mono otomatis
 ├── 3_compare_stereo_vs_single.py # Evaluasi stereo dibanding monokular
 ├── 4_stereo_studio.py            # Studio pengukuran interaktif
 ├── core/
@@ -94,6 +96,27 @@ python -m pip install opencv-contrib-python numpy
 Jalankan perintah dari folder proyek agar jalur relatif ke `data/` dan `results/` sesuai.
 
 ## Menjalankan program
+
+### Kode 0: kalibrasi stereo
+
+Kalibrasi memakai pasangan foto papan catur bernama sama di `data/raw_captures/calib_left/` dan `data/raw_captures/calib_right/`. Mode live mengambil pasangan dengan `[Spasi]`; `[A]` menyalakan capture otomatis, dan `[C]` menghitung kalibrasi. Default papan adalah 9 × 6 sudut dalam dengan ukuran kotak 2,5 cm.
+
+```bash
+python 0_stereo_calibration.py
+python 0_stereo_calibration.py --mode folder --capture-dir data/raw_captures
+```
+
+Mode folder memerlukan minimal 6 pasangan valid. Hasil disimpan ke `data/stereo_params.npz`, format yang digunakan kode 1–4. Sesuaikan `--cols`, `--rows`, dan `--square-cm` dengan papan yang dipakai.
+
+### Kode 2: percobaan mono camera
+
+Kode 2 menggunakan satu kamera/video dengan deteksi otomatis orang dan objek. Estimasi ukurannya bergantung pada ukuran referensi objek; sesuaikan `--ref-width-cm`.
+
+```bash
+python 2_single_camera_measure.py
+python 2_single_camera_measure.py --mode video --source data/recorded/video_left.mp4 --calib data/stereo_params.npz
+```
+
 
 ### Kode 1: stereo manual atau otomatis
 
@@ -150,5 +173,3 @@ Lihat opsi setiap skrip dengan `--help`. Mode komparasi menyediakan opsi `--matc
 - Akurasi dipengaruhi oleh kualitas kalibrasi, sinkronisasi kamera, pencahayaan, tekstur objek, dan deteksi target.
 - Estimasi monokular membutuhkan ukuran referensi objek (`--ref-width-cm`); nilai asumsi yang tidak sesuai dapat menggeser estimasi jarak dan dimensi.
 - Angka ground truth pada tabel hanya berlaku untuk skenario pengujian yang dirangkum dalam `measurement_summary.json`.
-
-
