@@ -13,12 +13,13 @@ from core.camera_stream import FPSMeter, StereoVideoStream, parse_source
 from core.detector import ClassicalSceneDetector, HSV_OBJECT_PRESETS
 from core.auto_roi import AutoROIDetector
 from core.hud_renderer import (
+    SessionAverageTracker,
     draw_entity_measurement,
     draw_entity_tracking_status,
     draw_label_box,
     draw_pair_distance,
     draw_telemetry_cards,
-    draw_top_bar,
+    render_top_bar,
 )
 from core.measurement_policy import apply_held_object_references
 from core.monocular_depth import MonocularDepthEstimator
@@ -215,6 +216,9 @@ def main() -> None:
     manual_fps = FPSMeter()
     stereo_fps = FPSMeter()
     mono_fps = FPSMeter()
+    manual_avg = SessionAverageTracker()
+    st_avg = SessionAverageTracker()
+    mo_avg = SessionAverageTracker()
     records: List[Dict[str, Any]] = []
     measurement_coverage = {
         "manual_person": 0, "manual_object": 0,
@@ -411,49 +415,60 @@ def main() -> None:
                 draw_entity_tracking_status(vis_manual, manual_obj_ent, (75, 240, 95), "MANUAL | DISPARITAS TIDAK VALID", occupied_rects=occ_manual)
             if not manual_ready:
                 draw_label_box(vis_manual, ["MANUAL ROI BELUM DIATUR"], (12, 54), (0, 165, 255), occupied_rects=occ_manual)
-            draw_pair_distance(vis_manual, manual_person, manual_obj,
-                               stereo_engine.euclidean_distance_cm(manual_person, manual_obj)
-                               if manual_person is not None and manual_obj is not None else None,
-                               occupied_rects=occ_manual)
-            draw_top_bar(vis_manual, "STEREO MANUAL ROI", manual_fps_val, manual_ms_val,
-                         f"B={calib.baseline_cm:.1f}cm")
+            manual_pair_dist = (
+                stereo_engine.euclidean_distance_cm(manual_person, manual_obj)
+                if manual_person is not None and manual_obj is not None else None
+            )
+            manual_avg.update(manual_person, manual_obj, manual_pair_dist, manual_fps_val)
+            st_avg.update(st_person, st_obj, st_pair_dist, st_fps_val)
+            mo_avg.update(mo_person, mo_obj, mo_pair_dist, mo_fps_val)
+
+            draw_pair_distance(vis_manual, manual_person, manual_obj, manual_pair_dist, occupied_rects=occ_manual)
+            manual_hdr = render_top_bar(
+                vis_manual.shape[1], "STEREO MANUAL ROI", manual_fps_val, manual_ms_val,
+                f"B={calib.baseline_cm:.1f}cm", avg_fps=manual_avg.avg_fps,
+            )
 
             vis_st = rect_l.copy()
             occ_st = []
             if st_person is not None:
-                draw_entity_measurement(vis_st, st_person, (255, 175, 45), is_stereo=True, compact=True, occupied_rects=occ_st)
+                draw_entity_measurement(vis_st, st_person, (90, 190, 255), is_stereo=True, compact=True, occupied_rects=occ_st)
             elif st_person_ent is not None:
                 status = "SEBAGIAN DI LUAR FRAME" if stereo_detector.person_roi_tracker.partial_target else "TERLACAK | DISPARITAS TIDAK VALID"
-                draw_entity_tracking_status(vis_st, st_person_ent, (255, 175, 45), status, occupied_rects=occ_st)
+                draw_entity_tracking_status(vis_st, st_person_ent, (90, 190, 255), status, occupied_rects=occ_st)
             if st_obj is not None:
-                draw_entity_measurement(vis_st, st_obj, (75, 240, 95), is_stereo=True, compact=True, occupied_rects=occ_st)
+                draw_entity_measurement(vis_st, st_obj, (145, 240, 125), is_stereo=True, compact=True, occupied_rects=occ_st)
             elif st_obj_ent is not None:
-                draw_entity_tracking_status(vis_st, st_obj_ent, (75, 240, 95), "TERLACAK | DISPARITAS TIDAK VALID", occupied_rects=occ_st)
+                draw_entity_tracking_status(vis_st, st_obj_ent, (145, 240, 125), "TERLACAK | DISPARITAS TIDAK VALID", occupied_rects=occ_st)
             if st_person_ent is None and stereo_detector.person_roi_tracker.manual_mode:
                 draw_label_box(vis_st, ["MAHASISWA | TRACKING HILANG"], (12, 54), (0, 165, 255), font_scale=0.42, occupied_rects=occ_st)
             if st_obj_ent is None and stereo_detector.obj_roi_tracker.manual_mode:
                 draw_label_box(vis_st, ["OBJEK | TRACKING HILANG"], (12, 82), (0, 165, 255), font_scale=0.42, occupied_rects=occ_st)
             draw_pair_distance(vis_st, st_person, st_obj, st_pair_dist, occupied_rects=occ_st)
             rec_tag = f"REC({len(records)})" if recording_analysis else "STANDBY [C]:Rekam"
-            draw_top_bar(vis_st, "AUTO STEREO", st_fps_val, st_ms_val, f"B={calib.baseline_cm:.1f}cm | {rec_tag}")
+            st_hdr = render_top_bar(
+                vis_st.shape[1], "AUTO STEREO", st_fps_val, st_ms_val,
+                f"B={calib.baseline_cm:.1f}cm | {rec_tag}", avg_fps=st_avg.avg_fps,
+            )
 
             vis_mo = undist_l.copy()
             occ_mo = []
             if mo_person is not None:
-                draw_entity_measurement(vis_mo, mo_person, (255, 175, 45), is_stereo=False, compact=True, occupied_rects=occ_mo)
+                draw_entity_measurement(vis_mo, mo_person, (90, 190, 255), is_stereo=False, compact=True, occupied_rects=occ_mo)
             elif mo_person_ent is not None:
-                draw_entity_tracking_status(vis_mo, mo_person_ent, (255, 175, 45), "TERLACAK | UKURAN TIDAK VALID", occupied_rects=occ_mo)
+                draw_entity_tracking_status(vis_mo, mo_person_ent, (90, 190, 255), "TERLACAK | UKURAN TIDAK VALID", occupied_rects=occ_mo)
             if mo_obj is not None:
-                draw_entity_measurement(vis_mo, mo_obj, (65, 160, 255), is_stereo=False, compact=True, occupied_rects=occ_mo)
+                draw_entity_measurement(vis_mo, mo_obj, (238, 205, 85), is_stereo=False, compact=True, occupied_rects=occ_mo)
             elif mo_obj_ent is not None:
-                draw_entity_tracking_status(vis_mo, mo_obj_ent, (65, 160, 255), "TERLACAK | UKURAN TIDAK VALID", occupied_rects=occ_mo)
+                draw_entity_tracking_status(vis_mo, mo_obj_ent, (238, 205, 85), "TERLACAK | UKURAN TIDAK VALID", occupied_rects=occ_mo)
             draw_pair_distance(vis_mo, mo_person, mo_obj, mo_pair_dist, occupied_rects=occ_mo)
-            draw_top_bar(
-                vis_mo,
+            mo_hdr = render_top_bar(
+                vis_mo.shape[1],
                 "MONO AUTO",
                 mo_fps_val,
                 mo_ms_val,
                 f"W_ref={mono_engine.ref_object_width_cm:.1f}cm",
+                avg_fps=mo_avg.avg_fps,
             )
 
             gt_info = gt_frames_map.get(frame_idx % max(len(gt_frames_map), 1)) if gt_frames_map else None
@@ -517,30 +532,34 @@ def main() -> None:
 
             manual_cards_lines = [
                 f"Objek: Z {manual_obj.distance_z_cm:.1f} cm | {manual_obj.width_cm:.1f}x{manual_obj.height_cm:.1f} cm" if manual_obj else "Objek: --",
+                f"AVG Obj (N={manual_avg.obj.count}): Z {manual_avg.obj.avg_z:.1f} | {manual_avg.obj.avg_w:.1f}x{manual_avg.obj.avg_h:.1f} cm" if manual_avg.obj.avg_z else "AVG Obj: --",
                 f"Mhs: Z {manual_person.distance_z_cm:.1f} cm | T {manual_person.height_cm:.1f} cm" if manual_person else "Mhs: --",
-                "ROI diambil pengguna" if manual_ready else "Pilih ROI awal pada frame kiri",
+                f"AVG Mhs: Z {manual_avg.person.avg_z:.1f} cm | AVG FPS {manual_avg.avg_fps:.1f}" if manual_avg.person.avg_z else ("ROI diambil pengguna" if manual_ready else "Pilih ROI awal pada frame kiri"),
             ]
             st_cards_lines = [
                 f"Objek: Z {st_obj.distance_z_cm:.1f} cm | {st_obj.width_cm:.1f}x{st_obj.height_cm:.1f} cm" if st_obj else "Objek: --",
+                f"AVG Obj (N={st_avg.obj.count}): Z {st_avg.obj.avg_z:.1f} | {st_avg.obj.avg_w:.1f}x{st_avg.obj.avg_h:.1f} cm" if st_avg.obj.avg_z else "AVG Obj: --",
                 f"Mhs: Z {st_person.distance_z_cm:.1f} cm | T {st_person.height_cm:.1f} cm" if st_person else "Mhs: --",
-                "Deteksi otomatis stereo",
+                f"AVG Mhs: Z {st_avg.person.avg_z:.1f} cm | AVG FPS {st_avg.avg_fps:.1f}" if st_avg.person.avg_z else "Deteksi otomatis stereo",
             ]
             mo_cards_lines = [
                 f"Objek: Z {mo_obj.distance_z_cm:.1f} cm | {mo_obj.width_cm:.1f}x{mo_obj.height_cm:.1f} cm" if mo_obj else "Objek: --",
+                f"AVG Obj (N={mo_avg.obj.count}): Z {mo_avg.obj.avg_z:.1f} | {mo_avg.obj.avg_w:.1f}x{mo_avg.obj.avg_h:.1f} cm" if mo_avg.obj.avg_z else "AVG Obj: --",
                 f"Mhs: Z {mo_person.distance_z_cm:.1f} cm | T {mo_person.height_cm:.1f} cm" if mo_person else "Mhs: --",
-                "Deteksi otomatis monokular",
+                f"AVG Mhs: Z {mo_avg.person.avg_z:.1f} cm | AVG FPS {mo_avg.avg_fps:.1f}" if mo_avg.person.avg_z else "Deteksi otomatis monokular",
             ]
+            header_row = np.hstack([manual_hdr, st_hdr, mo_hdr])
             top_board = np.hstack([vis_manual, vis_st, vis_mo])
             telemetry = draw_telemetry_cards(
                 top_board.shape[1],
                 [
-                    ("MANUAL ROI", (255, 175, 45), manual_cards_lines),
-                    ("AUTO STEREO", (75, 240, 95), st_cards_lines),
-                    ("MONO AUTO", (65, 160, 255), mo_cards_lines),
+                    ("MANUAL ROI", (90, 190, 255), manual_cards_lines),
+                    ("AUTO STEREO", (145, 240, 125), st_cards_lines),
+                    ("MONO AUTO", (238, 205, 85), mo_cards_lines),
                 ],
-                height=96,
+                height=128,
             )
-            board = np.vstack([top_board, telemetry])
+            board = np.vstack([header_row, top_board, telemetry])
             if args.headless and frame_idx == min(68, args.max_frames - 1):
                 cv2.imwrite(str(snapshot_path), board)
 

@@ -20,34 +20,171 @@ from core.stereo_depth import Measurement3D, StereoDepthEngine
 
 
 WINDOW_TITLE = "PARALLAX | Stereo Depth Studio"
-CANVAS_WIDTH, CANVAS_HEIGHT = 1400, 840
-APP_BACKGROUND = (25, 29, 35)
-PANEL_BACKGROUND = (35, 41, 49)
-PANEL_DARK_BACKGROUND = (28, 33, 40)
-BORDER_COLOR = (58, 67, 77)
-PRIMARY_TEXT_COLOR = (229, 235, 239)
-MUTED_TEXT_COLOR = (144, 157, 169)
-ACCENT_LIME = (191, 239, 104)
-ACCENT_CYAN = (101, 211, 201)
-ACCENT_AMBER = (94, 190, 255)
+CANVAS_WIDTH, CANVAS_HEIGHT = 1440, 880
+APP_BACKGROUND = (18, 22, 28)
+PANEL_BACKGROUND = (28, 34, 43)
+PANEL_DARK_BACKGROUND = (21, 26, 33)
+CARD_BACKGROUND = (35, 42, 53)
+BORDER_COLOR = (58, 70, 86)
+PRIMARY_TEXT_COLOR = (242, 246, 252)
+SECONDARY_TEXT_COLOR = (186, 198, 214)
+MUTED_TEXT_COLOR = (138, 152, 170)
+ACCENT_LIME = (145, 240, 125)
+ACCENT_CYAN = (238, 205, 85)
+ACCENT_AMBER = (90, 190, 255)
+ACCENT_ROSE = (120, 115, 245)
+
+
+@dataclass
+class EntityRunningStats:
+    """Tracks running averages for a detected entity across frames."""
+
+    count: int = 0
+    sum_z: float = 0.0
+    sum_h: float = 0.0
+    sum_w: float = 0.0
+
+    def update(self, meas: Optional[Measurement3D]) -> None:
+        if meas is None:
+            return
+        self.count += 1
+        self.sum_z += float(meas.distance_z_cm)
+        self.sum_h += float(meas.height_cm)
+        self.sum_w += float(meas.width_cm)
+
+    def reset(self) -> None:
+        self.count = 0
+        self.sum_z = 0.0
+        self.sum_h = 0.0
+        self.sum_w = 0.0
+
+    @property
+    def avg_z(self) -> Optional[float]:
+        return self.sum_z / self.count if self.count > 0 else None
+
+    @property
+    def avg_h(self) -> Optional[float]:
+        return self.sum_h / self.count if self.count > 0 else None
+
+    @property
+    def avg_w(self) -> Optional[float]:
+        return self.sum_w / self.count if self.count > 0 else None
+
+
+@dataclass
+class SessionMetrics:
+    """Aggregates running averages for dashboard telemetry."""
+
+    person: EntityRunningStats = field(default_factory=EntityRunningStats)
+    obj: EntityRunningStats = field(default_factory=EntityRunningStats)
+    pair_count: int = 0
+    sum_pair_dist: float = 0.0
+    frame_count: int = 0
+    sum_fps: float = 0.0
+    sum_valid_pct: float = 0.0
+
+    def update(
+        self,
+        person_meas: Optional[Measurement3D],
+        obj_meas: Optional[Measurement3D],
+        pair_dist: Optional[float],
+        fps: float,
+        valid_pct: float,
+    ) -> None:
+        self.person.update(person_meas)
+        self.obj.update(obj_meas)
+        if pair_dist is not None:
+            self.pair_count += 1
+            self.sum_pair_dist += float(pair_dist)
+        self.frame_count += 1
+        if fps > 0.0:
+            self.sum_fps += float(fps)
+        self.sum_valid_pct += float(valid_pct)
+
+    def reset(self) -> None:
+        self.person.reset()
+        self.obj.reset()
+        self.pair_count = 0
+        self.sum_pair_dist = 0.0
+        self.frame_count = 0
+        self.sum_fps = 0.0
+        self.sum_valid_pct = 0.0
+
+    @property
+    def avg_pair_dist(self) -> Optional[float]:
+        return self.sum_pair_dist / self.pair_count if self.pair_count > 0 else None
+
+    @property
+    def avg_fps(self) -> float:
+        return self.sum_fps / self.frame_count if self.frame_count > 0 else 0.0
+
+    @property
+    def avg_valid_pct(self) -> float:
+        return self.sum_valid_pct / self.frame_count if self.frame_count > 0 else 0.0
 
 
 def draw_text(image: np.ndarray, text: str, xy: Tuple[int, int], scale: float = 0.48,
-             color: Tuple[int, int, int] = PRIMARY_TEXT_COLOR, thickness: int = 1) -> None:
+              color: Tuple[int, int, int] = PRIMARY_TEXT_COLOR, thickness: int = 1) -> None:
     cv2.putText(image, text, xy, cv2.FONT_HERSHEY_SIMPLEX, scale, color,
                 thickness, cv2.LINE_AA)
 
 
-def draw_panel(image: np.ndarray, rect: Tuple[int, int, int, int], title: str,
-         tag: str = "") -> None:
+def draw_badge(
+    image: np.ndarray,
+    x: int,
+    y: int,
+    text: str,
+    accent: Tuple[int, int, int],
+    fill: Tuple[int, int, int] = CARD_BACKGROUND,
+    scale: float = 0.36,
+    pad_x: int = 10,
+    height: int = 24,
+) -> int:
+    """Draw a high-contrast pill-like badge and return its width."""
+    (tw, th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, 1)
+    w = tw + pad_x * 2
+    cv2.rectangle(image, (x, y), (x + w, y + height), fill, -1)
+    cv2.rectangle(image, (x, y), (x + w, y + height), accent, 1)
+    text_y = y + (height + th) // 2
+    draw_text(image, text, (x + pad_x, text_y), scale, accent, 1)
+    return w
+
+
+def draw_progress_bar(
+    image: np.ndarray,
+    x: int,
+    y: int,
+    w: int,
+    h: int,
+    fraction: float,
+    accent: Tuple[int, int, int],
+) -> None:
+    fraction = float(np.clip(fraction, 0.0, 1.0))
+    cv2.rectangle(image, (x, y), (x + w, y + h), PANEL_DARK_BACKGROUND, -1)
+    cv2.rectangle(image, (x, y), (x + w, y + h), BORDER_COLOR, 1)
+    fill_w = int(round((w - 2) * fraction))
+    if fill_w > 0:
+        cv2.rectangle(image, (x + 1, y + 1), (x + 1 + fill_w, y + h - 1), accent, -1)
+
+
+def draw_panel(
+    image: np.ndarray,
+    rect: Tuple[int, int, int, int],
+    title: str,
+    tag: str = "",
+    accent: Tuple[int, int, int] = BORDER_COLOR,
+) -> None:
     x, y, w, h = rect
     cv2.rectangle(image, (x, y), (x + w, y + h), PANEL_BACKGROUND, -1)
     cv2.rectangle(image, (x, y), (x + w, y + h), BORDER_COLOR, 1)
-    cv2.line(image, (x, y + 34), (x + w, y + 34), BORDER_COLOR, 1)
-    draw_text(image, title.upper(), (x + 13, y + 22), 0.43, PRIMARY_TEXT_COLOR, 1)
+    cv2.rectangle(image, (x, y), (x + w, y + 38), PANEL_DARK_BACKGROUND, -1)
+    cv2.line(image, (x, y + 38), (x + w, y + 38), BORDER_COLOR, 1)
+    # Top accent stripe for modern card hierarchy
+    cv2.rectangle(image, (x, y), (x + w, y + 2), accent, -1)
+    draw_text(image, title.upper(), (x + 14, y + 25), 0.46, PRIMARY_TEXT_COLOR, 1)
     if tag:
         (tw, _), _ = cv2.getTextSize(tag, cv2.FONT_HERSHEY_SIMPLEX, 0.36, 1)
-        draw_text(image, tag, (x + w - tw - 12, y + 21), 0.36, MUTED_TEXT_COLOR, 1)
+        draw_text(image, tag, (x + w - tw - 14, y + 24), 0.36, SECONDARY_TEXT_COLOR, 1)
 
 
 def resize_to_fit(frame: np.ndarray, max_w: int, max_h: int) -> Tuple[np.ndarray, float]:
@@ -57,13 +194,31 @@ def resize_to_fit(frame: np.ndarray, max_w: int, max_h: int) -> Tuple[np.ndarray
     return cv2.resize(frame, size, interpolation=cv2.INTER_AREA), scale
 
 
-def draw_metric(image: np.ndarray, x: int, y: int, label: str, value: str,
-           unit: str = "", accent: Tuple[int, int, int] = ACCENT_LIME) -> None:
-    draw_text(image, label.upper(), (x, y), 0.36, MUTED_TEXT_COLOR)
-    draw_text(image, value, (x, y + 29), 0.72, accent, 2)
+def draw_metric_card(
+    image: np.ndarray,
+    rect: Tuple[int, int, int, int],
+    label: str,
+    value: str,
+    unit: str = "",
+    avg_text: str = "",
+    sub_text: str = "",
+    accent: Tuple[int, int, int] = ACCENT_LIME,
+) -> None:
+    x, y, w, h = rect
+    cv2.rectangle(image, (x, y), (x + w, y + h), CARD_BACKGROUND, -1)
+    cv2.rectangle(image, (x, y), (x + w, y + h), BORDER_COLOR, 1)
+    cv2.rectangle(image, (x, y), (x + 4, y + h), accent, -1)
+    draw_text(image, label.upper(), (x + 12, y + 19), 0.37, SECONDARY_TEXT_COLOR, 1)
+    draw_text(image, value, (x + 12, y + 50), 0.78, accent, 2)
     if unit:
-        (vw, _), _ = cv2.getTextSize(value, cv2.FONT_HERSHEY_SIMPLEX, 0.72, 2)
-        draw_text(image, unit, (x + vw + 7, y + 28), 0.38, MUTED_TEXT_COLOR)
+        (vw, _), _ = cv2.getTextSize(value, cv2.FONT_HERSHEY_SIMPLEX, 0.78, 2)
+        draw_text(image, unit, (x + 18 + vw, y + 49), 0.39, SECONDARY_TEXT_COLOR, 1)
+    if avg_text:
+        (aw, _), _ = cv2.getTextSize(avg_text, cv2.FONT_HERSHEY_SIMPLEX, 0.36, 1)
+        draw_text(image, avg_text, (x + w - aw - 10, y + 20), 0.36, PRIMARY_TEXT_COLOR, 1)
+    if sub_text:
+        (sw, _), _ = cv2.getTextSize(sub_text, cv2.FONT_HERSHEY_SIMPLEX, 0.34, 1)
+        draw_text(image, sub_text, (x + w - sw - 10, y + 48), 0.34, MUTED_TEXT_COLOR, 1)
 
 
 def compose_dashboard(
@@ -83,143 +238,231 @@ def compose_dashboard(
     input_mode_label: str,
     valid_match_percent: float,
     status_text: str,
+    metrics: SessionMetrics,
 ) -> Tuple[np.ndarray, Tuple[int, int, int, int]]:
     board = np.full((CANVAS_HEIGHT, CANVAS_WIDTH, 3), APP_BACKGROUND, dtype=np.uint8)
+
     # Header
-    cv2.rectangle(board, (0, 0), (CANVAS_WIDTH, 57), PANEL_DARK_BACKGROUND, -1)
-    cv2.line(board, (0, 57), (CANVAS_WIDTH, 57), BORDER_COLOR, 1)
-    cv2.rectangle(board, (16, 14), (47, 43), (59, 78, 48), -1)
-    cv2.rectangle(board, (16, 14), (47, 43), ACCENT_LIME, 1)
-    draw_text(board, "P", (26, 36), 0.7, ACCENT_LIME, 2)
-    draw_text(board, "PARALLAX", (58, 28), 0.58, PRIMARY_TEXT_COLOR, 2)
-    draw_text(board, "STEREO DEPTH STUDIO", (58, 44), 0.34, MUTED_TEXT_COLOR)
-    draw_text(board, f"{input_mode_label.upper()}  /  {matcher_name.upper()}", (430, 34), 0.42, ACCENT_CYAN)
-    fps_text = f"{frames_per_second:4.1f} FPS   {processing_time_ms:4.1f} MS"
+    cv2.rectangle(board, (0, 0), (CANVAS_WIDTH, 62), PANEL_DARK_BACKGROUND, -1)
+    cv2.line(board, (0, 62), (CANVAS_WIDTH, 62), BORDER_COLOR, 1)
+    cv2.rectangle(board, (16, 13), (52, 49), (44, 68, 42), -1)
+    cv2.rectangle(board, (16, 13), (52, 49), ACCENT_LIME, 1)
+    draw_text(board, "P", (26, 40), 0.80, ACCENT_LIME, 2)
+    draw_text(board, "PARALLAX", (64, 30), 0.64, PRIMARY_TEXT_COLOR, 2)
+    draw_text(board, "STEREO DEPTH STUDIO", (64, 48), 0.36, SECONDARY_TEXT_COLOR)
+
+    bx = 340
+    bx += draw_badge(board, bx, 18, input_mode_label.upper(), ACCENT_CYAN, CARD_BACKGROUND, 0.38, 12, 26) + 8
+    bx += draw_badge(board, bx, 18, f"ENGINE: {matcher_name.upper()}", ACCENT_LIME, CARD_BACKGROUND, 0.38, 12, 26) + 8
+    draw_badge(board, bx, 18, f"FRAMES: {metrics.frame_count}", SECONDARY_TEXT_COLOR, CARD_BACKGROUND, 0.38, 12, 26)
+
+    fps_text = f"{frames_per_second:4.1f} FPS  |  AVG {metrics.avg_fps:4.1f}  |  {processing_time_ms:4.1f} MS"
     (fw, _), _ = cv2.getTextSize(fps_text, cv2.FONT_HERSHEY_SIMPLEX, 0.43, 1)
-    cv2.rectangle(board, (CANVAS_WIDTH - fw - 41, 13), (CANVAS_WIDTH - 15, 44), (47, 65, 44), -1)
-    cv2.rectangle(board, (CANVAS_WIDTH - fw - 41, 13), (CANVAS_WIDTH - 15, 44), (83, 131, 61), 1)
-    draw_text(board, fps_text, (CANVAS_WIDTH - fw - 28, 33), 0.43, ACCENT_LIME)
+    pill_x1 = CANVAS_WIDTH - fw - 44
+    cv2.rectangle(board, (pill_x1, 15), (CANVAS_WIDTH - 16, 47), (35, 56, 38), -1)
+    cv2.rectangle(board, (pill_x1, 15), (CANVAS_WIDTH - 16, 47), ACCENT_LIME, 1)
+    draw_text(board, fps_text, (pill_x1 + 14, 36), 0.43, ACCENT_LIME, 1)
 
-    left_rect = (16, 72, 638, 520)
-    map_rect = (666, 72, 422, 520)
-    info_rect = (1100, 72, 284, 520)
-    draw_panel(board, left_rect, "01 - Left camera", "RECTIFIED")
-    draw_panel(board, map_rect, "02 - Depth field", f"{valid_match_percent:.0f}% VALID")
-    draw_panel(board, info_rect, "03 - Inspector", status_text.upper())
+    # Top Panels
+    top_y, top_h = 76, 536
+    left_rect = (16, top_y, 654, top_h)
+    map_rect = (684, top_y, 416, top_h)
+    info_rect = (1114, top_y, 310, top_h)
+    draw_panel(board, left_rect, "01 - Left Camera", "RECTIFIED • LIVE TRACKING", ACCENT_LIME)
+    draw_panel(board, map_rect, "02 - Depth Field", f"{valid_match_percent:.0f}% VALID (AVG {metrics.avg_valid_pct:.0f}%)", ACCENT_CYAN)
+    draw_panel(board, info_rect, "03 - Inspector", status_text.upper(), ACCENT_AMBER)
 
-    image_area = (25, 115, 620, 465)
-    frame_fit, scale = resize_to_fit(frame, image_area[2], image_area[3])
+    # 01 - Left Camera (clean image area + dedicated footer strip so text never overlaps camera)
+    image_area = (26, top_y + 48, 634, 444)
+    frame_fit, _ = resize_to_fit(frame, image_area[2], image_area[3])
     fh, fw = frame_fit.shape[:2]
     ix = image_area[0] + (image_area[2] - fw) // 2
     iy = image_area[1] + (image_area[3] - fh) // 2
     board[iy:iy + fh, ix:ix + fw] = frame_fit
     cv2.rectangle(board, (ix, iy), (ix + fw - 1, iy + fh - 1), BORDER_COLOR, 1)
     frame_geometry = (ix, iy, fw, fh)
-    draw_text(board, f"{frame.shape[1]} x {frame.shape[0]} PX", (28, 580), 0.34, MUTED_TEXT_COLOR)
-    draw_text(board, "CLICK IMAGE TO SAMPLE DEPTH OR SET RULER POINTS", (210, 580), 0.34, MUTED_TEXT_COLOR)
 
-    map_area = (676, 115, 402, 301)
+    cam_footer_y = top_y + top_h - 32
+    cv2.line(board, (26, cam_footer_y), (660, cam_footer_y), BORDER_COLOR, 1)
+    draw_text(board, f"{frame.shape[1]} x {frame.shape[0]} PX", (28, cam_footer_y + 21), 0.37, SECONDARY_TEXT_COLOR, 1)
+    draw_text(board, "CLICK IMAGE TO SAMPLE DEPTH OR SET 3D RULER POINTS", (195, cam_footer_y + 21), 0.36, MUTED_TEXT_COLOR, 1)
+
+    # 02 - Depth Field
+    map_area = (696, top_y + 48, 392, 294)
     map_fit, _ = resize_to_fit(colorized_disparity, map_area[2], map_area[3])
     mh, mw = map_fit.shape[:2]
     mx = map_area[0] + (map_area[2] - mw) // 2
     my = map_area[1] + (map_area[3] - mh) // 2
     board[my:my + mh, mx:mx + mw] = map_fit
     cv2.rectangle(board, (mx, my), (mx + mw - 1, my + mh - 1), BORDER_COLOR, 1)
-    draw_text(board, "NEAR", (681, 438), 0.34, ACCENT_LIME)
-    bar_w = 1035 - 726
-    grad = np.linspace(255, 0, bar_w, dtype=np.uint8)[None, :]
-    grad_rgb = cv2.applyColorMap(np.repeat(grad, 13, axis=0), cv2.COLORMAP_TURBO)
-    board[427:440, 726:1035] = grad_rgb
-    cv2.rectangle(board, (726, 427), (1035, 440), BORDER_COLOR, 1)
-    draw_text(board, "FAR", (1040, 438), 0.34, ACCENT_CYAN)
-    cv2.line(board, (678, 453), (1076, 453), BORDER_COLOR, 1)
-    draw_text(board, f"ENGINE  {matcher_name.upper()} + TEMPLATE FALLBACK", (680, 476), 0.36, MUTED_TEXT_COLOR)
-    draw_text(board, f"BASELINE  {stereo_engine.calib.baseline_cm:.2f} CM", (680, 497), 0.36, PRIMARY_TEXT_COLOR)
-    draw_text(board, f"FOCAL  {stereo_engine.calib.focal_px:.1f} PX", (680, 518), 0.36, PRIMARY_TEXT_COLOR)
-    mask_small = cv2.resize(segmentation_preview, (122, 92), interpolation=cv2.INTER_AREA)
-    board[487:579, 946:1068] = mask_small
-    cv2.rectangle(board, (946, 487), (1068, 579), BORDER_COLOR, 1)
-    draw_text(board, "SEGMENTATION", (946, 585), 0.3, MUTED_TEXT_COLOR)
 
-    sx, sy, xyz = selected_sample if selected_sample else (None, None, None)
-    depth = f"{xyz[2]:.1f}" if xyz is not None else "--"
-    draw_metric(board, 1116, 126, "Axial depth", depth, "CM", ACCENT_LIME)
-    if xyz is None:
-        coord_text = ("X  --", "Y  --", "Z  --")
-    else:
-        coord_text = (f"X  {xyz[0]:.1f}", f"Y  {xyz[1]:.1f}", f"Z  {xyz[2]:.1f}")
-    for idx, value in enumerate(coord_text):
-        x = 1116 + idx * 83
-        cv2.rectangle(board, (x, 181), (x + 77, 216), PANEL_DARK_BACKGROUND, -1)
-        cv2.rectangle(board, (x, 181), (x + 77, 216), BORDER_COLOR, 1)
-        draw_text(board, value, (x + 7, 203), 0.34, PRIMARY_TEXT_COLOR)
-    if sx is not None:
-        draw_text(board, f"SAMPLE PIXEL  {sx}, {sy}", (1116, 241), 0.34, ACCENT_CYAN)
-    else:
-        draw_text(board, "CLICK THE LEFT IMAGE", (1116, 241), 0.34, MUTED_TEXT_COLOR)
-    cv2.line(board, (1116, 257), (1368, 257), BORDER_COLOR, 1)
+    bar_y = top_y + 356
+    draw_text(board, "NEAR", (696, bar_y + 12), 0.36, ACCENT_LIME, 1)
+    bar_x1, bar_x2 = 744, 1046
+    grad = np.linspace(255, 0, bar_x2 - bar_x1, dtype=np.uint8)[None, :]
+    grad_rgb = cv2.applyColorMap(np.repeat(grad, 14, axis=0), cv2.COLORMAP_TURBO)
+    board[bar_y:bar_y + 14, bar_x1:bar_x2] = grad_rgb
+    cv2.rectangle(board, (bar_x1, bar_y), (bar_x2, bar_y + 14), BORDER_COLOR, 1)
+    draw_text(board, "FAR", (1054, bar_y + 12), 0.36, ACCENT_CYAN, 1)
 
+    cv2.line(board, (696, bar_y + 28), (1088, bar_y + 28), BORDER_COLOR, 1)
+    meta_y = bar_y + 50
+    draw_text(board, f"ENGINE: {matcher_name.upper()} + TEMPLATE", (696, meta_y), 0.38, SECONDARY_TEXT_COLOR, 1)
+    draw_text(board, f"BASELINE: {stereo_engine.calib.baseline_cm:.2f} CM", (696, meta_y + 24), 0.38, PRIMARY_TEXT_COLOR, 1)
+    draw_text(board, f"FOCAL: {stereo_engine.calib.focal_px:.1f} PX", (696, meta_y + 48), 0.38, PRIMARY_TEXT_COLOR, 1)
+    draw_text(board, f"MAX RANGE: {stereo_engine.max_distance_cm:.0f} CM", (696, meta_y + 72), 0.38, MUTED_TEXT_COLOR, 1)
+
+    seg_x, seg_y, seg_w, seg_h = 954, bar_y + 38, 134, 98
+    mask_small = cv2.resize(segmentation_preview, (seg_w, seg_h), interpolation=cv2.INTER_AREA)
+    board[seg_y:seg_y + seg_h, seg_x:seg_x + seg_w] = mask_small
+    cv2.rectangle(board, (seg_x, seg_y), (seg_x + seg_w, seg_y + seg_h), BORDER_COLOR, 1)
+    draw_text(board, "SEGMENTATION", (seg_x + 18, seg_y + seg_h + 15), 0.34, SECONDARY_TEXT_COLOR, 1)
+
+    # 03 - Inspector Cards (Live + Averages)
     person, obj = detected_measurements
-    draw_metric(board, 1116, 279, "Object distance", f"{obj.distance_z_cm:.1f}" if obj else "--", "CM", ACCENT_CYAN)
-    draw_metric(board, 1116, 348, "Person distance", f"{person.distance_z_cm:.1f}" if person else "--", "CM", ACCENT_AMBER)
-    cv2.line(board, (1116, 419), (1368, 419), BORDER_COLOR, 1)
-    if person and obj:
-        pair_dist = StereoDepthEngine.euclidean_distance_cm(person, obj)
-        draw_text(board, "OBJECT <-> PERSON", (1116, 444), 0.34, MUTED_TEXT_COLOR)
-        draw_text(board, f"{pair_dist:.1f} CM", (1116, 474), 0.6, ACCENT_LIME, 2)
-    else:
-        draw_text(board, "OBJECT <-> PERSON", (1116, 444), 0.34, MUTED_TEXT_COLOR)
-        draw_text(board, "WAITING FOR BOTH", (1116, 474), 0.36, MUTED_TEXT_COLOR)
-    cv2.line(board, (1116, 493), (1368, 493), BORDER_COLOR, 1)
-    cv2.circle(board, (1121, 520), 4, ACCENT_LIME if valid_match_percent > 10 else ACCENT_AMBER, -1)
-    draw_text(board, "MATCH QUALITY", (1134, 524), 0.34, MUTED_TEXT_COLOR)
-    draw_text(board, f"{valid_match_percent:.1f}%", (1116, 557), 0.48, PRIMARY_TEXT_COLOR, 1)
+    card_x = 1126
+    card_w = 286
 
+    obj_val = f"{obj.distance_z_cm:.1f}" if obj else "--"
+    obj_avg = f"AVG {metrics.obj.avg_z:.1f} CM" if metrics.obj.avg_z is not None else "AVG --"
+    obj_sub = f"DISP {obj.disparity_px:.1f} PX" if obj else f"N={metrics.obj.count}"
+    draw_metric_card(board, (card_x, top_y + 48, card_w, 68), "Object Distance", obj_val, "CM", obj_avg, obj_sub, ACCENT_CYAN)
+
+    per_val = f"{person.distance_z_cm:.1f}" if person else "--"
+    per_avg = f"AVG {metrics.person.avg_z:.1f} CM" if metrics.person.avg_z is not None else "AVG --"
+    per_sub = f"DISP {person.disparity_px:.1f} PX" if person else f"N={metrics.person.count}"
+    draw_metric_card(board, (card_x, top_y + 124, card_w, 68), "Person Distance", per_val, "CM", per_avg, per_sub, ACCENT_AMBER)
+
+    pair_dist = StereoDepthEngine.euclidean_distance_cm(person, obj) if (person and obj) else None
+    pair_val = f"{pair_dist:.1f}" if pair_dist is not None else "--"
+    pair_avg = f"AVG {metrics.avg_pair_dist:.1f} CM" if metrics.avg_pair_dist is not None else "AVG --"
+    pair_sub = "3D EUCLIDEAN" if pair_dist is not None else "WAITING BOTH"
+    draw_metric_card(board, (card_x, top_y + 200, card_w, 68), "Object <-> Person", pair_val, "CM", pair_avg, pair_sub, ACCENT_LIME)
+
+    # Clicked Pixel Inspector Card
+    sample_y = top_y + 278
+    cv2.rectangle(board, (card_x, sample_y), (card_x + card_w, sample_y + 142), CARD_BACKGROUND, -1)
+    cv2.rectangle(board, (card_x, sample_y), (card_x + card_w, sample_y + 142), BORDER_COLOR, 1)
+    sx, sy, xyz = selected_sample if selected_sample else (None, None, None)
+    draw_text(board, "POINT INSPECTOR", (card_x + 12, sample_y + 20), 0.37, SECONDARY_TEXT_COLOR, 1)
+    depth_txt = f"{xyz[2]:.1f} CM" if xyz is not None else "-- CM"
+    draw_text(board, depth_txt, (card_x + 12, sample_y + 52), 0.68, ACCENT_LIME if xyz is not None else MUTED_TEXT_COLOR, 2)
+    coord_vals = ("X --", "Y --", "Z --") if xyz is None else (f"X {xyz[0]:.1f}", f"Y {xyz[1]:.1f}", f"Z {xyz[2]:.1f}")
+    for idx, val in enumerate(coord_vals):
+        cx = card_x + 12 + idx * 89
+        cv2.rectangle(board, (cx, sample_y + 66), (cx + 83, sample_y + 100), PANEL_DARK_BACKGROUND, -1)
+        cv2.rectangle(board, (cx, sample_y + 66), (cx + 83, sample_y + 100), BORDER_COLOR, 1)
+        draw_text(board, val, (cx + 8, sample_y + 88), 0.37, PRIMARY_TEXT_COLOR, 1)
+    sample_hint = f"PIXEL ({sx}, {sy})" if sx is not None else "CLICK LEFT CAMERA TO SAMPLE"
+    draw_text(board, sample_hint, (card_x + 12, sample_y + 126), 0.35, ACCENT_CYAN if sx is not None else MUTED_TEXT_COLOR, 1)
+
+    # Match Quality Card
+    mq_y = top_y + 430
+    cv2.rectangle(board, (card_x, mq_y), (card_x + card_w, mq_y + 90), CARD_BACKGROUND, -1)
+    cv2.rectangle(board, (card_x, mq_y), (card_x + card_w, mq_y + 90), BORDER_COLOR, 1)
+    mq_accent = ACCENT_LIME if valid_match_percent > 20 else ACCENT_AMBER
+    cv2.circle(board, (card_x + 18, mq_y + 20), 5, mq_accent, -1)
+    draw_text(board, "MATCH QUALITY", (card_x + 30, mq_y + 24), 0.38, SECONDARY_TEXT_COLOR, 1)
+    draw_text(board, f"{valid_match_percent:.1f}%", (card_x + 12, mq_y + 54), 0.64, PRIMARY_TEXT_COLOR, 2)
+    avg_mq_txt = f"AVG {metrics.avg_valid_pct:.1f}%"
+    (amw, _), _ = cv2.getTextSize(avg_mq_txt, cv2.FONT_HERSHEY_SIMPLEX, 0.38, 1)
+    draw_text(board, avg_mq_txt, (card_x + card_w - amw - 12, mq_y + 52), 0.38, mq_accent, 1)
+    draw_progress_bar(board, card_x + 12, mq_y + 66, card_w - 24, 12, valid_match_percent / 100.0, mq_accent)
+
+    # Bottom Panels
     person_ent, obj_ent = tracked_entities
-    bottom_y, bottom_h = 609, 156
-    draw_panel(board, (16, bottom_y, 638, bottom_h), "Live detections", "CLASSICAL VISION")
+    bottom_y, bottom_h = 626, 198
+    draw_panel(board, (16, bottom_y, 654, bottom_h), "Live Detections & Session Averages", "CLASSICAL VISION", ACCENT_LIME)
+
+    # Person Row Card
+    p_card_y = bottom_y + 46
+    cv2.rectangle(board, (26, p_card_y), (660, p_card_y + 52), CARD_BACKGROUND, -1)
+    cv2.rectangle(board, (26, p_card_y), (660, p_card_y + 52), BORDER_COLOR, 1)
+    cv2.rectangle(board, (26, p_card_y), (30, p_card_y + 52), ACCENT_AMBER, -1)
+    draw_text(board, "PERSON", (38, p_card_y + 20), 0.42, ACCENT_AMBER, 2)
     if person:
-        draw_text(board, f"PERSON  Z {person.distance_z_cm:.1f} CM  |  H {person.height_cm:.1f} CM  |  W {person.width_cm:.1f} CM",
-                 (30, 660), 0.40, ACCENT_AMBER)
+        draw_text(
+            board,
+            f"LIVE: Z {person.distance_z_cm:.1f} cm  |  H {person.height_cm:.1f} cm  |  W {person.width_cm:.1f} cm",
+            (130, p_card_y + 20), 0.40, PRIMARY_TEXT_COLOR, 1,
+        )
+        p_avg_line = (
+            f"AVG (N={metrics.person.count}): Z {metrics.person.avg_z:.1f} cm  |  "
+            f"H {metrics.person.avg_h:.1f} cm  |  W {metrics.person.avg_w:.1f} cm"
+            if metrics.person.avg_z is not None else "AVG: COLLECTING SAMPLES..."
+        )
+        draw_text(board, p_avg_line, (130, p_card_y + 42), 0.36, SECONDARY_TEXT_COLOR, 1)
     elif person_ent is not None:
         p_stat = "TRACKED (PARTIAL OUT OF FRAME)" if person_partial else "TRACKED (DISPARITY INVALID)"
-        draw_text(board, f"PERSON  |  {p_stat}", (30, 660), 0.40, ACCENT_AMBER)
+        draw_text(board, p_stat, (130, p_card_y + 22), 0.40, ACCENT_AMBER, 1)
+        if metrics.person.avg_z is not None:
+            draw_text(board, f"LAST AVG (N={metrics.person.count}): Z {metrics.person.avg_z:.1f} cm", (130, p_card_y + 42), 0.36, MUTED_TEXT_COLOR, 1)
     else:
-        draw_text(board, "PERSON  |  NO SILHOUETTE DETECTED", (30, 660), 0.40, MUTED_TEXT_COLOR)
+        draw_text(board, "NO SILHOUETTE DETECTED", (130, p_card_y + 30), 0.40, MUTED_TEXT_COLOR, 1)
+
+    # Object Row Card
+    o_card_y = bottom_y + 104
+    cv2.rectangle(board, (26, o_card_y), (660, o_card_y + 52), CARD_BACKGROUND, -1)
+    cv2.rectangle(board, (26, o_card_y), (660, o_card_y + 52), BORDER_COLOR, 1)
+    cv2.rectangle(board, (26, o_card_y), (30, o_card_y + 52), ACCENT_CYAN, -1)
+    draw_text(board, "OBJECT", (38, o_card_y + 20), 0.42, ACCENT_CYAN, 2)
     if obj:
-        draw_text(board, f"OBJECT  Z {obj.distance_z_cm:.1f} CM  |  H {obj.height_cm:.1f} CM  |  W {obj.width_cm:.1f} CM",
-                 (30, 688), 0.40, ACCENT_CYAN)
+        draw_text(
+            board,
+            f"LIVE: Z {obj.distance_z_cm:.1f} cm  |  H {obj.height_cm:.1f} cm  |  W {obj.width_cm:.1f} cm",
+            (130, o_card_y + 20), 0.40, PRIMARY_TEXT_COLOR, 1,
+        )
+        o_avg_line = (
+            f"AVG (N={metrics.obj.count}): Z {metrics.obj.avg_z:.1f} cm  |  "
+            f"H {metrics.obj.avg_h:.1f} cm  |  W {metrics.obj.avg_w:.1f} cm"
+            if metrics.obj.avg_z is not None else "AVG: COLLECTING SAMPLES..."
+        )
+        draw_text(board, o_avg_line, (130, o_card_y + 42), 0.36, SECONDARY_TEXT_COLOR, 1)
     elif obj_ent is not None:
-        draw_text(board, "OBJECT  |  TRACKED (DISPARITY INVALID)", (30, 688), 0.40, ACCENT_CYAN)
+        draw_text(board, "TRACKED (DISPARITY INVALID)", (130, o_card_y + 22), 0.40, ACCENT_CYAN, 1)
+        if metrics.obj.avg_z is not None:
+            draw_text(board, f"LAST AVG (N={metrics.obj.count}): Z {metrics.obj.avg_z:.1f} cm", (130, o_card_y + 42), 0.36, MUTED_TEXT_COLOR, 1)
     else:
-        draw_text(board, "OBJECT  |  WAITING FOR AUTOMATIC DETECTION", (30, 688), 0.40, MUTED_TEXT_COLOR)
-    draw_text(board, "B  BACKGROUND   K  PICK COLOR   AUTO PERSON / OBJECT",
-             (30, 722), 0.34, PRIMARY_TEXT_COLOR)
-    draw_text(board, "G  MATCHER   R  RESET   S  SAVE FRAME   Q  QUIT", (30, 746), 0.34, MUTED_TEXT_COLOR)
+        draw_text(board, "WAITING FOR AUTOMATIC DETECTION", (130, o_card_y + 30), 0.40, MUTED_TEXT_COLOR, 1)
 
-    draw_panel(board, (666, bottom_y, 422, bottom_h), "3D point ruler", "CLICK TWO POINTS")
+    # Shortcut Badges
+    kx = 26
+    ky = bottom_y + 164
+    for shortcut in ("[B] BG", "[K] PICK COLOR", "[G] MATCHER", "[R] RESET", "[S] SAVE", "[Q] QUIT"):
+        kx += draw_badge(board, kx, ky, shortcut, SECONDARY_TEXT_COLOR, PANEL_DARK_BACKGROUND, 0.34, 8, 24) + 6
+
+    # 3D Point Ruler Panel
+    draw_panel(board, (684, bottom_y, 416, bottom_h), "3D Point Ruler", "CLICK TWO POINTS", ACCENT_LIME)
     if len(ruler_pixel_points) == 2 and len(ruler_camera_points) == 2 and all(p is not None for p in ruler_camera_points):
-        distance = float(np.linalg.norm(np.asarray(ruler_camera_points[0]) - np.asarray(ruler_camera_points[1])))
-        draw_text(board, f"{distance:.2f} CM", (684, 663), 0.72, ACCENT_LIME, 2)
-        draw_text(board, "EUCLIDEAN DISTANCE IN CAMERA SPACE", (684, 691), 0.34, MUTED_TEXT_COLOR)
+        p1, p2 = ruler_camera_points[0], ruler_camera_points[1]
+        distance = float(np.linalg.norm(np.asarray(p1) - np.asarray(p2)))
+        draw_text(board, f"{distance:.2f} CM", (702, bottom_y + 84), 0.80, ACCENT_LIME, 2)
+        draw_text(board, "EUCLIDEAN DISTANCE IN CAMERA SPACE", (702, bottom_y + 110), 0.36, SECONDARY_TEXT_COLOR, 1)
+        draw_text(board, f"P1: ({p1[0]:.1f}, {p1[1]:.1f}, {p1[2]:.1f}) CM", (702, bottom_y + 140), 0.35, MUTED_TEXT_COLOR, 1)
+        draw_text(board, f"P2: ({p2[0]:.1f}, {p2[1]:.1f}, {p2[2]:.1f}) CM", (702, bottom_y + 162), 0.35, MUTED_TEXT_COLOR, 1)
     elif len(ruler_pixel_points) == 1:
-        draw_text(board, "POINT A LOCKED - CLICK POINT B", (684, 665), 0.38, ACCENT_CYAN)
+        p1 = ruler_camera_points[0] if ruler_camera_points else None
+        draw_text(board, "POINT A LOCKED - CLICK POINT B", (702, bottom_y + 82), 0.43, ACCENT_CYAN, 1)
+        if p1 is not None:
+            draw_text(board, f"P1: ({p1[0]:.1f}, {p1[1]:.1f}, {p1[2]:.1f}) CM", (702, bottom_y + 112), 0.36, SECONDARY_TEXT_COLOR, 1)
     else:
-        draw_text(board, "CLICK TWO PIXELS IN THE LEFT FRAME", (684, 665), 0.36, PRIMARY_TEXT_COLOR)
-    draw_text(board, "THIRD CLICK STARTS A NEW MEASUREMENT", (684, 700), 0.32, MUTED_TEXT_COLOR)
-    draw_text(board, "R CLEARS THE RULER AND DETECTION TRACKS", (684, 727), 0.32, MUTED_TEXT_COLOR)
+        draw_text(board, "CLICK TWO PIXELS IN LEFT CAMERA", (702, bottom_y + 82), 0.42, PRIMARY_TEXT_COLOR, 1)
+        draw_text(board, "THIRD CLICK STARTS A NEW MEASUREMENT", (702, bottom_y + 116), 0.36, SECONDARY_TEXT_COLOR, 1)
+        draw_text(board, "PRESS [R] TO CLEAR RULER & SESSION AVERAGES", (702, bottom_y + 144), 0.35, MUTED_TEXT_COLOR, 1)
 
-    draw_panel(board, (1100, bottom_y, 284, bottom_h), "Rig profile", "CALIBRATION")
+    # Rig Profile Panel
+    draw_panel(board, (1114, bottom_y, 310, bottom_h), "Rig Profile", "CALIBRATION", ACCENT_CYAN)
     draw_text(board, f"{stereo_engine.calib.image_size[0]} x {stereo_engine.calib.image_size[1]} PX",
-             (1116, 662), 0.47, PRIMARY_TEXT_COLOR)
-    draw_text(board, f"BASELINE  {stereo_engine.calib.baseline_cm:.3f} CM", (1116, 690), 0.36, ACCENT_CYAN)
-    draw_text(board, f"STEREO RMS  {stereo_engine.calib.rms_stereo:.3f} PX", (1116, 716), 0.36, MUTED_TEXT_COLOR)
-    draw_text(board, f"ACTION  {status_text}", (1116, 746), 0.32, ACCENT_LIME)
+              (1130, bottom_y + 76), 0.54, PRIMARY_TEXT_COLOR, 1)
+    draw_text(board, f"BASELINE: {stereo_engine.calib.baseline_cm:.3f} CM", (1130, bottom_y + 106), 0.38, ACCENT_CYAN, 1)
+    draw_text(board, f"STEREO RMS: {stereo_engine.calib.rms_stereo:.3f} PX", (1130, bottom_y + 132), 0.38, SECONDARY_TEXT_COLOR, 1)
+    draw_badge(board, 1130, bottom_y + 152, f"STATUS: {status_text[:22]}", ACCENT_LIME, CARD_BACKGROUND, 0.35, 10, 26)
 
-    cv2.rectangle(board, (0, 779), (CANVAS_WIDTH, CANVAS_HEIGHT), PANEL_DARK_BACKGROUND, -1)
-    cv2.line(board, (0, 779), (CANVAS_WIDTH, 779), BORDER_COLOR, 1)
-    draw_text(board, "PARALLAX  /  LOCAL STEREO MEASUREMENT", (17, 806), 0.34, MUTED_TEXT_COLOR)
-    draw_text(board, "IMAGES ARE PROCESSED LOCALLY", (CANVAS_WIDTH - 273, 806), 0.34, ACCENT_CYAN)
+    # Footer
+    cv2.rectangle(board, (0, 838), (CANVAS_WIDTH, CANVAS_HEIGHT), PANEL_DARK_BACKGROUND, -1)
+    cv2.line(board, (0, 838), (CANVAS_WIDTH, 838), BORDER_COLOR, 1)
+    draw_text(board, "PARALLAX  /  LOCAL STEREO MEASUREMENT STUDIO", (18, 864), 0.37, SECONDARY_TEXT_COLOR, 1)
+    draw_text(board, "LOCAL PROCESSING  •  REALTIME TRACKING ACTIVE", (CANVAS_WIDTH - 360, 864), 0.37, ACCENT_CYAN, 1)
     return board, frame_geometry
 
 
@@ -304,6 +547,7 @@ class StereoDepthStudio:
         self.calibration = load_stereo_calibration(config.calibration_path)
         self.state = StudioState()
         self.frame_rate_meter = FPSMeter()
+        self.metrics = SessionMetrics()
         self.person_head_depth_samples: list[float] = []
         self.held_object_depth_samples: list[float] = []
         self.mode_label = "SYNTHETIC" if config.mode == "synthetic" else config.mode.upper()
@@ -407,6 +651,7 @@ class StereoDepthStudio:
             self.scene_detector.reset_auto_state()
             self.person_head_depth_samples.clear()
             self.held_object_depth_samples.clear()
+            self.metrics.reset()
             self._observed_loop_count = self.video_stream.loop_count
             self.state.status_message = "VIDEO RESTARTED; TRACKING RESET"
 
@@ -478,6 +723,18 @@ class StereoDepthStudio:
         )
         elapsed_seconds = time.perf_counter() - frame_started_at
         frames_per_second, frame_time_ms = self.frame_rate_meter.update_from_duration(elapsed_seconds)
+        pair_dist = (
+            StereoDepthEngine.euclidean_distance_cm(person_measurement, object_measurement)
+            if (person_measurement is not None and object_measurement is not None)
+            else None
+        )
+        self.metrics.update(
+            person_measurement,
+            object_measurement,
+            pair_dist,
+            frames_per_second,
+            valid_match_percent,
+        )
         self.state.latest_left_frame = rectified_left
         self.state.latest_disparity_map = disparity_map
 
@@ -499,6 +756,7 @@ class StereoDepthStudio:
             self.mode_label,
             valid_match_percent,
             self.state.status_message,
+            self.metrics,
         )
         self.state.displayed_frame_rect = displayed_frame_rect
 
@@ -525,6 +783,7 @@ class StereoDepthStudio:
             self.scene_detector.reset_auto_state()
             self.person_head_depth_samples.clear()
             self.held_object_depth_samples.clear()
+            self.metrics.reset()
             state.ruler_points_px.clear()
             state.ruler_points_xyz.clear()
             state.selected_sample = None

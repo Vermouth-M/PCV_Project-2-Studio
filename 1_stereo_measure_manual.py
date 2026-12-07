@@ -11,13 +11,14 @@ from core.calibration_io import load_stereo_calibration
 from core.camera_stream import FPSMeter, StereoVideoStream, parse_source
 from core.detector import ClassicalSceneDetector, HSV_OBJECT_PRESETS
 from core.hud_renderer import (
+    SessionAverageTracker,
     draw_entity_measurement,
     draw_entity_tracking_status,
     draw_label_box,
     draw_pair_distance,
     draw_ruler_segment,
     draw_telemetry_cards,
-    draw_top_bar,
+    render_top_bar,
 )
 from core.measurement_policy import apply_held_object_references
 from core.stereo_depth import StereoDepthEngine
@@ -149,6 +150,8 @@ def main() -> None:
     person_height_reference: dict | None = None
     # Cache the last valid measurements for the on-screen status panel.
     last_valid_measurements: dict[str, tuple[dict, int]] = {}
+    avg_tracker = SessionAverageTracker()
+    top_bar_h = 47
     pick_hsv_next_click = False
     manual_measure_active = False
     latest_rect_left: np.ndarray | None = None
@@ -159,8 +162,8 @@ def main() -> None:
         if event != cv2.EVENT_LBUTTONDOWN or latest_rect_left is None:
             return
         x = int(x / display_scale)
-        y = int(y / display_scale)
-        if x >= calib.image_size[0]:
+        y = int(y / display_scale) - top_bar_h
+        if x >= calib.image_size[0] or y < 0 or y >= calib.image_size[1]:
             return
         if pick_hsv_next_click:
             lo, hi = detector.pick_object_hsv_at(latest_rect_left, x, y)
@@ -320,28 +323,42 @@ def main() -> None:
                 )
             draw_pair_distance(vis_left, person_meas, obj_meas, pair_dist_cm, occupied_rects=occupied_rects)
 
+            avg_tracker.update(person_meas, obj_meas, pair_dist_cm, fps_val)
             person_last = last_valid_measurements.get("MAHASISWA")
             object_last = last_valid_measurements.get("OBJEK")
             if person_meas is not None:
+                p_avg_line = (
+                    f"AVG (N={avg_tracker.person.count}): Z {avg_tracker.person.avg_z:.1f} | "
+                    f"T {avg_tracker.person.avg_h:.1f} | L {avg_tracker.person.avg_w:.1f} cm"
+                    if avg_tracker.person.avg_z is not None else "AVG: --"
+                )
                 mhs_lines = [
-                    f"Jarak Z: {person_meas.distance_z_cm:.1f} cm | Disparity: {person_meas.disparity_px:.1f} px",
-                    f"Tinggi: {person_meas.height_cm:.1f} cm | Lebar: {person_meas.width_cm:.1f} cm",
-                    f"Rentang Tebal: {person_meas.depth_span_cm:.1f} cm",
+                    f"LIVE: Z {person_meas.distance_z_cm:.1f} cm | Disp {person_meas.disparity_px:.1f} px",
+                    f"Tinggi {person_meas.height_cm:.1f} cm | Lebar {person_meas.width_cm:.1f} cm",
+                    p_avg_line,
+                    f"Tebal: {person_meas.depth_span_cm:.1f} cm",
                 ]
             elif person_last is not None:
                 vals, s_frame = person_last
                 mhs_lines = [
                     f"Terakhir ({max(0, frame_count - s_frame)} frame lalu): Z {vals['distance_z_cm']:.1f} cm",
                     f"Tinggi: {vals['height_cm']:.1f} cm | Lebar: {vals['width_cm']:.1f} cm",
+                    f"AVG (N={avg_tracker.person.count}): Z {avg_tracker.person.avg_z:.1f} cm" if avg_tracker.person.avg_z else "AVG: --",
                     "Status: menunggu disparity valid",
                 ]
             else:
                 mhs_lines = ["Belum ada pengukuran valid", "Tekan [M] untuk pilih ROI mahasiswa"]
 
             if obj_meas is not None:
+                o_avg_line = (
+                    f"AVG (N={avg_tracker.obj.count}): Z {avg_tracker.obj.avg_z:.1f} | "
+                    f"{avg_tracker.obj.avg_w:.1f}x{avg_tracker.obj.avg_h:.1f} cm"
+                    if avg_tracker.obj.avg_z is not None else "AVG: --"
+                )
                 obj_lines = [
-                    f"Jarak Z: {obj_meas.distance_z_cm:.1f} cm | Disparity: {obj_meas.disparity_px:.1f} px",
+                    f"LIVE: Z {obj_meas.distance_z_cm:.1f} cm | Disp {obj_meas.disparity_px:.1f} px",
                     f"Ukuran: {obj_meas.width_cm:.1f} x {obj_meas.height_cm:.1f} cm",
+                    o_avg_line,
                     f"Rentang Tebal: {obj_meas.depth_span_cm:.1f} cm",
                 ]
             elif object_last is not None:
@@ -349,15 +366,17 @@ def main() -> None:
                 obj_lines = [
                     f"Terakhir ({max(0, frame_count - s_frame)} frame lalu): Z {vals['distance_z_cm']:.1f} cm",
                     f"Ukuran: {vals['width_cm']:.1f} x {vals['height_cm']:.1f} cm",
+                    f"AVG (N={avg_tracker.obj.count}): Z {avg_tracker.obj.avg_z:.1f} cm" if avg_tracker.obj.avg_z else "AVG: --",
                     "Status: menunggu disparity valid",
                 ]
             else:
                 obj_lines = ["Belum ada pengukuran valid", "Tekan [O] ROI atau [K] pilih warna"]
 
+            pair_avg_txt = f" (AVG {avg_tracker.avg_pair:.1f})" if avg_tracker.avg_pair is not None else ""
             pair_str = (
-                f"Jarak 3D Mhs <-> Objek: {pair_dist_cm:.1f} cm"
+                f"Jarak 3D Mhs <-> Obj: {pair_dist_cm:.1f} cm{pair_avg_txt}"
                 if pair_dist_cm is not None
-                else "Jarak 3D Mhs <-> Objek: --"
+                else f"Jarak 3D Mhs <-> Obj: --{pair_avg_txt}"
             )
             ruler_str = (
                 f"Mistar 3D: {manual_records[-1]['length_cm']:.1f} cm"
@@ -367,6 +386,7 @@ def main() -> None:
             rel_lines = [
                 pair_str,
                 ruler_str,
+                f"Sesi: {avg_tracker.frame_count} frame | AVG FPS: {avg_tracker.avg_fps:.1f}",
                 "[B] BG  [K] HSV  [M/O] ROI  [G] Matcher  [S] Save",
             ]
 
@@ -406,16 +426,20 @@ def main() -> None:
                 f"{engine.matcher_type.upper()} | f={calib.focal_px:.0f}px | "
                 f"B={calib.baseline_cm:.2f}cm | Frame {frame_count + 1}"
             )
-            draw_top_bar(top_row, "STEREO VISION 3D", fps_val, ms_val, info)
+            header = render_top_bar(
+                top_row.shape[1], "STEREO VISION 3D (MANUAL)", fps_val, ms_val, info,
+                avg_fps=avg_tracker.avg_fps, height=top_bar_h,
+            )
             telemetry = draw_telemetry_cards(
                 top_row.shape[1],
                 [
-                    ("MAHASISWA", (255, 175, 45), mhs_lines),
-                    ("OBJEK TARGET", (75, 240, 95), obj_lines),
-                    ("RELASI 3D & KONTROL", (70, 225, 255), rel_lines),
+                    ("MAHASISWA", (90, 190, 255), mhs_lines),
+                    ("OBJEK TARGET", (145, 240, 125), obj_lines),
+                    ("RELASI 3D & SESSION", (238, 205, 85), rel_lines),
                 ],
+                height=134,
             )
-            combined = np.vstack([top_row, telemetry])
+            combined = np.vstack([header, top_row, telemetry])
 
             frame_count += 1
             if args.headless:
