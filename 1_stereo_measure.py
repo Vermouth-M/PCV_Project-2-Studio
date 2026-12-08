@@ -20,7 +20,12 @@ from core.hud_renderer import (
     draw_telemetry_cards,
     render_top_bar,
 )
-from core.measurement_policy import apply_held_object_references
+from core.measurement_policy import (
+    apply_held_object_references,
+    evaluate_ground_truth,
+    print_error_percentage_summary,
+    resolve_ground_truth_targets,
+)
 from core.stereo_depth import StereoDepthEngine
 
 
@@ -70,6 +75,18 @@ def main() -> None:
         help="Lokasi tangkapan layar hasil pengukuran stereo",
     )
     args = parser.parse_args()
+
+    ground_truth = resolve_ground_truth_targets(
+        args.mode,
+        args.gt_subject_height_cm,
+        args.gt_object_width_cm,
+        args.gt_object_height_cm,
+    )
+    print(
+        f"[GT] Referensi ground truth aktif (AUTO): "
+        f"Mahasiswa T={ground_truth['MAHASISWA']['height_cm']} cm | "
+        f"Objek L={ground_truth['OBJEK']['width_cm']} cm, T={ground_truth['OBJEK']['height_cm']} cm"
+    )
 
     calib = load_stereo_calibration(args.calib)
     left_in, right_in, bg_left_path = resolve_inputs(args)
@@ -473,24 +490,7 @@ def main() -> None:
             "max": round(float(np.max(arr)), 2),
         }
 
-    ground_truth = {
-        "MAHASISWA": {"height_cm": args.gt_subject_height_cm},
-        "OBJEK": {"width_cm": args.gt_object_width_cm, "height_cm": args.gt_object_height_cm},
-    }
-    evaluation = {}
-    for label, expected_values in ground_truth.items():
-        evaluation[label] = {}
-        for metric, expected in expected_values.items():
-            measured = stats(measurements[label][metric])
-            if expected is not None and measured is not None:
-                error_cm = measured["median"] - expected
-                evaluation[label][metric] = {
-                    "ground_truth_cm": expected,
-                    "measured_median_cm": measured["median"],
-                    "signed_error_cm": round(error_cm, 2),
-                    "absolute_error_cm": round(abs(error_cm), 2),
-                    "absolute_error_pct": round(abs(error_cm) / max(abs(expected), 1e-6) * 100.0, 2),
-                }
+    evaluation = evaluate_ground_truth(measurements, ground_truth, stats)
 
     summary = {
         "source_mode": args.mode,
@@ -544,15 +544,7 @@ def main() -> None:
     print("Deteksi orang memakai wajah Haar dan siluet; warna objek dipelajari otomatis dari benda yang dipegang.")
     for idx, record in enumerate(manual_records, start=1):
         print(f"  #{idx}: {record['length_cm']:.2f} cm")
-    if any(evaluation.values()):
-        print("\nEvaluasi terhadap ukuran manual (berdasarkan median):")
-        for label, metrics in evaluation.items():
-            for metric, result in metrics.items():
-                print(
-                    f"  {label} {metric}: manual {result['ground_truth_cm']:.2f} cm | "
-                    f"program {result['measured_median_cm']:.2f} cm | "
-                    f"galat absolut {result['absolute_error_cm']:.2f} cm ({result['absolute_error_pct']:.1f}%)"
-                )
+    print_error_percentage_summary(evaluation, "AUTO")
     print(f"Ringkasan lengkap disimpan ke: {args.summary_out}")
 
 
