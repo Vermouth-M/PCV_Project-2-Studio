@@ -182,4 +182,4 @@ Lihat opsi setiap skrip dengan `--help`. Mode komparasi menyediakan opsi `--matc
 
 ## Akses Google Drive
 
-[![Buka folder proyek di Google Drive](https://img.shields.io/badge/Google%20Drive-Buka%20folder-4285F4?logo=googledrive&logoColor=white)](https://drive.google.com/drive/folders/1IS7gp4Wc8N79PV3FRrXcYCz1T11cRO8B?usp=sharing)
+[![Logo Google Drive](assets/google_drive.svg)](https://drive.google.com/drive/folders/1IS7gp4Wc8N79PV3FRrXcYCz1T11cRO8B?usp=sharing) [Buka folder proyek di Google Drive](https://drive.google.com/drive/folders/1IS7gp4Wc8N79PV3FRrXcYCz1T11cRO8B?usp=sharing)
